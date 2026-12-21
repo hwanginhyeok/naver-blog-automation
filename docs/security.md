@@ -51,3 +51,10 @@
 - 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
 - 수집한 댓글(작성자, 본문, 게시글 URL), 페르소나 표본과 프로필, 답글 영수증은 `NAVER_BLOG_HOME` 아래 로컬에만 저장됩니다. 개인정보가 포함될 수 있으므로 `state.db`, `persona/`, `receipts/`를 공개 저장소·외부로 내보내지 마세요. 알림 웹훅에는 댓글 본문을 보내지 않습니다.
 - **검증 상태(v0.2):** 페르소나와 댓글 기능은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 주입한 가짜 LLM 전송으로만 검증되었으며 실제 네이버 댓글 DOM·등록·검증은 미검증입니다. `browser.py SELECTORS`의 댓글 선택자는 best-effort입니다. 실제 게시 전에 반드시 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요.
+
+## 7. v0.2 추가: 노출·성장·교류 계획
+
+- 검색 노출 확인(`exposure`)은 네이버 블로그 검색 결과 페이지를 비로그인 읽기 전용 HTTP GET으로만 가져오며, 로그인·쿠키·자격 증명을 사용하거나 저장하지 않습니다. 요청 사이 `exposure.delay_seconds`(기본 2초) 대기하고 `--dry-run`은 네트워크와 DB를 건드리지 않습니다.
+- 교류 계획(`engagement`)은 후보 정리와 일일 제안만 하며 자동 방문·자동 팔로우·자동 댓글·자동 좋아요를 하지 않습니다. 계획은 메시지를 보내지 않으며, 실제 댓글은 반드시 `comments`의 사람 승인 digest·상한·once-only 경로를 거칩니다. 후보 데이터에는 다른 블로그의 이름·URL·활동 정보가 포함될 수 있으므로 공개 저장소나 외부로 내보내지 마세요.
+- 성장 지표(`growth`)는 네이버가 제공하지 않는 조회·공감·댓글 수를 운영자가 내보낸 파일로만 가져오며, `state.db`의 `growth_metrics`와 `growth_snapshots`에 로컬 저장됩니다. 텔레메트리·원격 전송은 없고, HTML 리포트는 스크립트·외부 네트워크 자원 없이 이스케이프된 정적 HTML입니다.
+- **검증 상태(v0.2 추가 기능):** 노출 파싱·성장 리포트·교류 계획은 로컬 fixture와 모의 HTTP 전송으로만 검증되었으며 실제 네이버 검색 결과 페이지 등 라이브 환경은 미검증입니다.

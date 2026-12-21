@@ -156,3 +156,63 @@ uv run naver-blog comments stats
 - 게시는 글 발행과 같은 once-only 규칙입니다. 같은 답글에 `posted`/`unknown`/`started` 시도가 있으면 `comment_already_posted`/`comment_outcome_unknown`/`comment_in_progress`로 거부하고, 등록 클릭 후 예외는 `unknown`으로 기록하며 자동 재시도하지 않습니다. `comments.lock`이 겹치면 `comment_lock_busy`입니다. `failed`(클릭 전 실패)만 다시 시도할 수 있습니다.
 - `verify`는 로그인된 댓글 목록에서 답글 본문을 찾아 `verified`/`mismatch`/`unverified`를 기록하고 `receipts/comments/<reply_id>/`에 JSON/PNG 영수증을 남깁니다. 세션이 없거나 게시 시도가 없으면 각각 `unverified`/`no_comment_attempt`입니다.
 - **검증 상태(v0.2):** 페르소나·댓글 흐름은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 가짜 LLM으로만 검증되었고 실제 네이버 댓글 화면은 미검증입니다. 실제 게시 전에 반드시 `--rehearse`로 먼저 확인하세요.
+
+## v0.2 추가: 노출·성장·교류 계획
+
+### 검색 노출 확인 (`exposure`)
+
+```bash
+uv run naver-blog exposure check --query "예시 검색어" --url https://blog.naver.com/your-naver-blog-id/1 --dry-run
+uv run naver-blog exposure check --query "예시 검색어" --query "두 번째 검색어" --url https://blog.naver.com/your-naver-blog-id/1 --top-n 30
+uv run naver-blog exposure check --post-id <post_id> --dry-run   # 최신 발행 시도 URL과 초안 제목을 기본값으로 사용
+```
+
+- `--post-id`를 주면 그 글의 최신 발행 시도 `target_url`을 대상으로 삼고, `--query`가 없으면 초안 제목을 검색어로 씁니다. 발행 시도에 대상 URL이 없으면 `no_target_url`로 거부합니다.
+- 검색어 여러 개는 `exposure.delay_seconds`(기본 2초) 간격으로 확인합니다. `--dry-run`은 HTTP 요청과 DB 쓰기를 하지 않습니다.
+- 결과는 로컬 `state.db`의 `exposure_checks`에 저장되며, 대상이 상위 N개 밖이면 `exposure_missing` 경고 알림을 보냅니다.
+
+### 성장 지표 가져오기·스냅샷·리포트 (`growth`)
+
+`metrics.json`은 다음 형식의 배열(또는 `{"metrics": [...]}`)입니다.
+
+```json
+[
+  {"date": "2026-01-10", "url": "https://blog.naver.com/your-naver-blog-id/1", "post_id": "2026-01-05-example-1a2b", "title": "예시 글", "views": 120, "likes": 8, "comments": 2}
+]
+```
+
+```bash
+uv run naver-blog growth import metrics.json
+uv run naver-blog growth snapshot --day 2026-01-15 --days 30
+uv run naver-blog growth report --days 30 --format md
+uv run naver-blog growth report --days 30 --format json --out growth.json
+uv run naver-blog growth report --days 30 --format html --out growth.html
+```
+
+- `import`는 `(date, url)` 기준으로 upsert하고, 날짜·음수·타입 오류는 `invalid_metric_row`로 거부합니다. `views`/`likes`/`comments`는 `null`이어도 되며 합계에서 제외합니다.
+- `snapshot`은 KST 기준일(`--day`, 기본 오늘)의 최근 `--days`(기본 `growth.default_days: 30`) 창을 집계해 `growth_snapshots`에 하루 한 건 upsert합니다.
+- `report`는 기본 Markdown을 표준 출력으로 보내고 `--out`을 주면 파일로 쓰고 경로를 출력합니다.
+
+### 교류 후보·계획·실행 기록 (`engagement`)
+
+`candidates.json`은 다음 형식의 배열(또는 `{"candidates": [...]}`)입니다.
+
+```json
+[
+  {"blog_id": "demo-neighbor", "url": "https://blog.naver.com/demo-neighbor", "name": "이웃 블로그", "tags": ["세금", "절약"], "last_post_at": "2026-01-14", "commented_on_us": 1, "posts_last_30d": 8, "posts_per_day_max": 1.5, "neighbor_count": 120, "business": false, "ads": false}
+]
+```
+
+```bash
+uv run naver-blog engagement import candidates.json
+uv run naver-blog engagement vet
+uv run naver-blog engagement plan --date 2026-01-15 --limit 5
+uv run naver-blog engagement list --status planned
+uv run naver-blog engagement record demo-neighbor --date 2026-01-15 --status done --note "댓글 남김"
+uv run naver-blog engagement list --status done
+```
+
+- `import`는 가져온 뒤 바로 vetting 결과(`pool` 또는 `dropped`+이유)를 저장합니다. 기존에 `dropped`인 후보는 `force=True` 없이 다시 가져와도 유지됩니다.
+- `vet`는 `pool` 후보를 현재 기준으로 다시 검사합니다. `plan`은 후보를 다시 검사한 뒤 일일 계획을 만들며 같은 날짜에 다시 실행하면 기존 계획을 그대로 반환합니다(`--force`면 그날의 `planned` 행을 지우고 다시 계산).
+- 일일 상한은 `min(--limit 또는 engagement.max_actions_per_day, engagement.max_actions_per_day)`이고, 그날 이미 `done`/`skipped`로 기록한 실행 수도 상한에 포함합니다. 최근 `engagement.cooldown_days` 안에 교류한 블로그는 제외합니다.
+- 계획은 제안만 합니다. 방문·팔로우·댓글을 자동으로 하지 않으며, 실제 댓글은 `comments` 승인과 상한을 거쳐야 합니다.
