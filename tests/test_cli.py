@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from naver_blog_automation.cli import main
+from naver_blog_automation.cli import build_parser, main
 from naver_blog_automation.config import load_config
 from naver_blog_automation.gate import post_digest
 from naver_blog_automation.models import Item
@@ -228,3 +228,14 @@ def test_sources_with_mocked_client(monkeypatch, temp_home, capsys):
     cfg = load_config()
     with State(cfg.state_path, runs_dir=cfg.runs_dir) as state:
         assert state.items()[0].title == "새 정책 안내"
+
+
+def test_publish_parser_allow_restore_cancel_flag_defaults_false():
+    parser = build_parser()
+    assert parser.parse_args(["publish", "p1"]).allow_restore_cancel is False
+    assert parser.parse_args(["publish", "p1", "--rehearse"]).allow_restore_cancel is False
+    assert (
+        parser.parse_args(["publish", "p1", "--rehearse", "--allow-restore-cancel"])
+        .allow_restore_cancel
+        is True
+    )

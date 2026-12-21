@@ -240,3 +240,176 @@ def test_parse_post_html_accepts_editor_like_markup():
     assert parsed["tags"] == ["태그"]
     assert parsed["visibility"] == "public"
     assert parsed["sequence"] == ["text", "quotation", "image", "table"]
+
+
+POSTVIEW_FRAME_HTML = """<!doctype html><html><body>
+<div class="post-meta">Demo ・ 방금 전 ・ <span class="badge">비공개</span></div>
+<div class="se-main-container">
+  <div class="se-component se-documentTitle">
+    <div class="se-title-text">실제 제목</div>
+  </div>
+  <div class="se-component se-text">
+    <p class="se-text-paragraph">첫 문단</p>
+    <p class="se-text-paragraph se-placeholder">내용을 입력하세요</p>
+  </div>
+  <div class="se-component se-sectionTitle">
+    <p class="se-text-paragraph">소제목</p>
+  </div>
+  <div class="se-component se-quotation">
+    <p class="se-text-paragraph">인용 문장</p>
+    <div class="se-quotation-source">출처 기관</div>
+  </div>
+  <div class="se-component se-image">
+    <img data-lazy-src="https://cdn.example/posts/cover.png">
+  </div>
+  <div class="se-component se-table">
+    <table><tr><td>항목</td><td>값</td></tr></table>
+  </div>
+  <div class="se-component se-horizontalLine"><hr></div>
+  <div class="se-component se-sticker">sticker</div>
+  <div class="se-component se-oglink">link</div>
+  <a rel="tag" href="#">#태그</a>
+</div>
+</body></html>"""
+
+PRIVATE_FRAME_HTML = """<!doctype html><html><body>
+<div class="post-meta"><span>비공개</span></div>
+<div class="se-main-container">
+  <div class="se-component se-documentTitle"><div class="se-title-text">제목</div></div>
+  <div class="se-component se-text"><p class="se-text-paragraph">문단 하나</p></div>
+</div>
+</body></html>"""
+
+PUBLIC_FRAME_HTML = PRIVATE_FRAME_HTML.replace(
+    '<div class="post-meta"><span>비공개</span></div>', ""
+)
+
+
+def test_parse_postview_content_frame_html_fields_and_sequence():
+    parsed = parse_post_html(POSTVIEW_FRAME_HTML)
+    assert parsed["title"] == "실제 제목"
+    assert parsed["sequence"] == ["text", "heading", "quotation", "image", "table", "divider"]
+    assert parsed["paragraphs"] == ["첫 문단"]
+    assert parsed["headings"] == ["소제목"]
+    assert parsed["quotations"] == [
+        {"style": "line", "text": "인용 문장", "source": "출처 기관"}
+    ]
+    assert parsed["images"] == ["cover.png"]
+    assert parsed["tables"] == [[["항목", "값"]]]
+    assert parsed["tags"] == ["태그"]
+    assert parsed["visibility"] == "private"
+    assert parsed["category"] == ""
+
+
+def test_parse_postview_frame_without_private_marker_keeps_visibility_empty():
+    assert parse_post_html(PUBLIC_FRAME_HTML)["visibility"] == ""
+    assert (
+        parse_post_html(PUBLIC_FRAME_HTML, default_visibility="public")["visibility"]
+        == "public"
+    )
+
+
+def test_parse_postview_hidden_private_marker_is_ignored():
+    hidden = PRIVATE_FRAME_HTML.replace("<span>비공개</span>", "<span hidden>비공개</span>")
+    assert parse_post_html(hidden)["visibility"] == ""
+    styled = PRIVATE_FRAME_HTML.replace(
+        "<span>비공개</span>", '<span style="display: none">비공개</span>'
+    )
+    assert parse_post_html(styled)["visibility"] == ""
+    inside = PRIVATE_FRAME_HTML.replace(
+        '<div class="se-main-container">',
+        '<div class="se-main-container"><span>비공개</span>',
+    ).replace('<div class="post-meta"><span>비공개</span></div>', "")
+    assert parse_post_html(inside)["visibility"] == ""
+
+
+class _FakeFrame:
+    def __init__(self, html):
+        self.html = html
+
+    def content(self):
+        return self.html
+
+
+class _FakePage:
+    def __init__(self, htmls, screenshot_bytes=b"PNG"):
+        self.frames = [_FakeFrame(html) for html in htmls]
+        self.screenshot_bytes = screenshot_bytes
+        self.calls = []
+
+    def goto(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+
+    def content(self):
+        return self.frames[0].html
+
+    def wait_for_timeout(self, ms):
+        return None
+
+    def screenshot(self, path=None):
+        if path is not None:
+            Path(path).write_bytes(self.screenshot_bytes)
+
+
+def _private_canonical_post():
+    return {
+        "post_id": "p1",
+        "title": "제목",
+        "category": "",
+        "tags": [],
+        "visibility": "private",
+        "blocks": [{"type": "text", "text": "문단 하나"}],
+    }
+
+
+def test_private_outcome_reads_content_frame_and_private_marker(tmp_path):
+    page = _FakePage(
+        [
+            "<html><body>top page shell</body></html>",
+            '<html><body><div class="se-title-text">제목</div></body></html>',
+            PRIVATE_FRAME_HTML,
+        ]
+    )
+    outcome = verify_outcome(
+        _private_canonical_post(),
+        _attempt("private"),
+        driver=page,
+        receipts_dir=tmp_path / "receipts" / "p1",
+    )
+    assert outcome.status == "verified"
+    assert outcome.observed["visibility"] == "private"
+    assert page.calls == [("https://blog.naver.com/demo-blog/1", {"wait_until": "domcontentloaded"})]
+    assert Path(outcome.receipt_path).parent == tmp_path / "receipts" / "p1"
+
+
+def test_private_outcome_without_marker_is_mismatch_not_verified(tmp_path):
+    page = _FakePage(
+        [
+            "<html><body>top page shell</body></html>",
+            PUBLIC_FRAME_HTML,
+        ]
+    )
+    outcome = verify_outcome(
+        _private_canonical_post(),
+        _attempt("private"),
+        driver=page,
+        receipts_dir=tmp_path / "receipts" / "p1",
+    )
+    assert outcome.status == "mismatch"
+    assert "visibility_mismatch" in outcome.observed["mismatches"]
+    assert outcome.observed["visibility"] == ""
+
+
+def test_read_via_driver_selects_frame_with_content_container():
+    from naver_blog_automation.outcome import _read_via_driver
+
+    page = _FakePage(
+        [
+            "<html><body>top page shell</body></html>",
+            '<html><body><div class="se-title-text">다른 제목</div></body></html>',
+            PRIVATE_FRAME_HTML,
+        ]
+    )
+    parsed = _read_via_driver(page, None)
+    assert parsed["title"] == "제목"
+    assert parsed["paragraphs"] == ["문단 하나"]

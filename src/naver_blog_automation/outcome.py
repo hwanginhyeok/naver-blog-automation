@@ -1,7 +1,9 @@
 # ruff: noqa: BLE001, S110, S112
 from __future__ import annotations
 
+import copy
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -87,38 +89,53 @@ def _normalize_observed(raw: dict, *, default_visibility: str = "") -> dict:
     }
 
 
+COMPONENT_SEQUENCE_KINDS = {
+    "se-text": "text",
+    "se-sectionTitle": "heading",
+    "se-quotation": "quotation",
+    "se-image": "image",
+    "se-table": "table",
+    "se-horizontalLine": "divider",
+}
+
+CONTENT_FRAME_CLASSES = ("se-main-container", "se-title-text")
+CONTENT_FRAME_TIMEOUT_MS = 12000
+
+
+def _clean_text(node: Any) -> str:
+    if node is None:
+        return ""
+    try:
+        clone = copy.copy(node)
+    except Exception:
+        return normalize_text(node.get_text(" ", strip=True))
+    for placeholder in clone.select(".se-placeholder"):
+        placeholder.decompose()
+    return normalize_text(clone.get_text(" ", strip=True))
+
+
 def _html_sequence(root: Any) -> list[str]:
     components = root.select(".se-component")
     sequence: list[str] = []
     if components:
         for node in components:
             classes = set(node.get("class") or [])
-            if "se-text" in classes:
-                if normalize_text(node.get_text(" ", strip=True)):
-                    sequence.append("text")
-            elif "se-heading" in classes:
-                title = node.select_one(".se-sectionTitle, .se-text-paragraph, h1, h2, h3")
-                text = (
-                    normalize_text(title.get_text(" ", strip=True))
-                    if title is not None
-                    else normalize_text(node.get_text(" ", strip=True))
-                )
-                if text:
-                    sequence.append("heading")
-            elif "se-quotation" in classes:
-                sequence.append("quotation")
-            elif "se-image" in classes:
-                sequence.append("image")
-            elif "se-table" in classes:
-                sequence.append("table")
-            elif "se-divider" in classes:
-                sequence.append("divider")
+            btype = ""
+            for class_name, mapped in COMPONENT_SEQUENCE_KINDS.items():
+                if class_name in classes:
+                    btype = mapped
+                    break
+            if not btype:
+                continue
+            if btype in ("text", "heading") and not _clean_text(node):
+                continue
+            sequence.append(btype)
         return sequence
     for node in root.find_all(True):
         name = (node.name or "").lower()
         if name == "h1":
             continue
-        if name in ("h2", "h3") or "se-sectionTitle" in (node.get("class") or []):
+        if name in ("h2", "h3"):
             if normalize_text(node.get_text(" ", strip=True)):
                 sequence.append("heading")
         elif name == "p":
@@ -137,15 +154,59 @@ def _html_sequence(root: Any) -> list[str]:
     return sequence
 
 
+def _is_hidden_node(node: Any) -> bool:
+    current = node
+    for _ in range(64):
+        if current is None or not hasattr(current, "get"):
+            break
+        if getattr(current, "name", None) in (None, "[document]"):
+            break
+        try:
+            if current.has_attr("hidden"):
+                return True
+        except Exception:
+            pass
+        if str(current.get("aria-hidden", "")).lower() == "true":
+            return True
+        style = str(current.get("style", "")).lower().replace(" ", "")
+        if "display:none" in style or "visibility:hidden" in style:
+            return True
+        current = getattr(current, "parent", None)
+    return False
+
+
+def _private_marker_visible(soup: Any) -> bool:
+    for node in soup.find_all(True):
+        if node.name in ("script", "style", "head", "title", "meta", "html", "body"):
+            continue
+        classes = node.get("class") or []
+        if isinstance(classes, str):
+            classes = classes.split()
+        if "se-main-container" in classes:
+            continue
+        if node.find_parent(class_="se-main-container") is not None:
+            continue
+        if node.find(True) is not None:
+            continue
+        text = normalize_text(node.get_text(" ", strip=True))
+        if text != "비공개":
+            continue
+        if _is_hidden_node(node):
+            continue
+        return True
+    return False
+
+
 def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
     soup = BeautifulSoup(html or "", "html.parser")
     root = (
-        soup.select_one("article")
-        or soup.select_one(".se-main-container")
+        soup.select_one(".se-main-container")
+        or soup.select_one("article")
         or soup.select_one("main")
         or soup.body
         or soup
     )
+    components = root.select(".se-component")
 
     title = ""
     for selector in ("[data-post-title]", ".se-title-text", "h1"):
@@ -171,14 +232,14 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             title = node.get_text(" ", strip=True)
 
     paragraphs: list[str] = []
-    paragraph_nodes = root.select(".se-text-paragraph:not(.se-placeholder)")
+    paragraph_nodes = root.select(".se-component.se-text .se-text-paragraph:not(.se-placeholder)")
     if paragraph_nodes:
         paragraphs = [
-            normalize_text(node.get_text(" ", strip=True))
-            for node in paragraph_nodes
-            if normalize_text(node.get_text(" ", strip=True))
+            text
+            for text in (_clean_text(node) for node in paragraph_nodes)
+            if text
         ]
-    else:
+    elif not components:
         for node in root.find_all("p"):
             if node.find_parent(["blockquote", "table"]):
                 continue
@@ -186,25 +247,39 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             if text:
                 paragraphs.append(text)
 
-    headings = [
-        normalize_text(node.get_text(" ", strip=True))
-        for node in root.select(".se-sectionTitle, h2, h3")
-        if normalize_text(node.get_text(" ", strip=True))
-    ]
+    headings: list[str] = []
+    heading_components = root.select(".se-component.se-sectionTitle")
+    if heading_components:
+        for module in heading_components:
+            text = _clean_text(module)
+            if text:
+                headings.append(text)
+    else:
+        headings = [
+            normalize_text(node.get_text(" ", strip=True))
+            for node in root.select("h2, h3")
+            if normalize_text(node.get_text(" ", strip=True))
+        ]
 
     images: list[str] = []
     image_nodes = root.select(".se-component.se-image img")
-    if not image_nodes:
+    if not image_nodes and not components:
         image_nodes = root.select("img")
     for node in image_nodes:
-        source = node.get("data-source") or node.get("data-src") or node.get("src") or ""
+        source = (
+            node.get("data-source")
+            or node.get("data-lazy-src")
+            or node.get("data-src")
+            or node.get("src")
+            or ""
+        )
         identifier = _image_id(source)
         if identifier:
             images.append(identifier)
 
     quotations: list[dict] = []
     quote_nodes = root.select(".se-component.se-quotation")
-    if not quote_nodes:
+    if not quote_nodes and not components:
         quote_nodes = root.select("blockquote")
     for node in quote_nodes:
         style = node.get("data-style") or ""
@@ -220,8 +295,8 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
                 source = str(source_node.get("data-source"))
             else:
                 source = source_node.get_text(" ", strip=True)
-        for cite in node.find_all("cite"):
-            cite.extract()
+        for extra in node.select(".se-quotation-source, cite"):
+            extra.extract()
         text_node = node.select_one(".se-quotation-text")
         text = (
             text_node.get_text(" ", strip=True)
@@ -238,7 +313,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
 
     tables: list[list[list[str]]] = []
     table_nodes = root.select(".se-component.se-table table")
-    if not table_nodes:
+    if not table_nodes and not components:
         table_nodes = root.select("table")
     for node in table_nodes:
         rows = []
@@ -250,7 +325,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             tables.append(rows)
 
     tags: list[str] = []
-    for node in root.select(".post_tag a, a[rel='tag'], [data-tag], .se-tag"):
+    for node in root.select(".post_tag a, a[rel=tag], a[rel='tag'], [data-tag], .se-tag"):
         value = node.get("data-tag") if node.has_attr("data-tag") else node.get_text(" ", strip=True)
         value = normalize_tag(value)
         if value:
@@ -265,6 +340,8 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             if candidate is not None and candidate.has_attr("data-visibility"):
                 visibility = str(candidate.get("data-visibility"))
                 break
+    if not visibility and _private_marker_visible(soup):
+        visibility = "private"
     if not visibility:
         visibility = default_visibility
 
@@ -332,6 +409,56 @@ def _fetch_public(url: str, http: Any) -> tuple[str | None, str | None]:
                 pass
 
 
+def _frame_content(frame: Any) -> str:
+    try:
+        return str(frame.content() or "")
+    except Exception:
+        return ""
+
+
+def _html_has_class(html: str, class_name: str) -> bool:
+    return bool(re.search(r'class\s*=\s*["\'][^"\']*' + re.escape(class_name), html))
+
+
+def _find_content_frame(
+    page: Any, *, timeout_ms: int = CONTENT_FRAME_TIMEOUT_MS, poll_ms: int = 100
+) -> tuple[Any, str]:
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    waited = 0
+    while True:
+        frames = list(getattr(page, "frames", []) or [])
+        fallback: tuple[Any, str] | None = None
+        for frame in frames:
+            html = _frame_content(frame)
+            if not html:
+                continue
+            if _html_has_class(html, CONTENT_FRAME_CLASSES[0]):
+                return frame, html
+            if fallback is None and _html_has_class(html, CONTENT_FRAME_CLASSES[1]):
+                fallback = (frame, html)
+        if fallback is not None:
+            return fallback
+        sleeper = getattr(page, "wait_for_timeout", None)
+        if not callable(sleeper):
+            return None, ""
+        if time.monotonic() >= deadline or waited >= timeout_ms:
+            return None, ""
+        try:
+            sleeper(poll_ms)
+        except Exception:
+            time.sleep(poll_ms / 1000.0)
+        waited += poll_ms
+
+
+def wait_for_post_content_frame(
+    page: Any, *, timeout_ms: int = CONTENT_FRAME_TIMEOUT_MS
+) -> Any:
+    if not hasattr(page, "frames"):
+        return None
+    frame, _html = _find_content_frame(page, timeout_ms=timeout_ms)
+    return frame
+
+
 def _read_via_driver(driver: Any, url: str | None, *, default_visibility: str = "") -> dict:
     if driver is None:
         raise OutcomeError("no_session")
@@ -346,7 +473,11 @@ def _read_via_driver(driver: Any, url: str | None, *, default_visibility: str = 
     if hasattr(target, "goto") and hasattr(target, "content"):
         if url:
             target.goto(url, wait_until="domcontentloaded")
-        html = target.content()
+        html = ""
+        if hasattr(target, "frames"):
+            _frame, html = _find_content_frame(target)
+        if not html:
+            html = target.content()
         return parse_post_html(html, default_visibility=default_visibility)
     for name in ("read", "read_post", "observe", "fetch", "readback"):
         method = getattr(driver, name, None)
@@ -540,6 +671,7 @@ def verify_post(
         work = browser_mod.attach(cfg.cdp_endpoint)
         page = work.page
         page.goto(str(target_url), wait_until="domcontentloaded")
+        wait_for_post_content_frame(page)
         from .publish import login_state
 
         if login_state(page) != "logged_in":

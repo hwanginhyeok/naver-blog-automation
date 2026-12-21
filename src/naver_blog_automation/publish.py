@@ -18,6 +18,7 @@ from .state import LockBusy, RunLock, State
 ZERO_WIDTH = ("\u200b", "\u200c", "\u200d", "\ufeff")
 QUOTATION_STYLES = ("line", "corner")
 RESTORE_MARKERS = ("작성 중인 글", "이어서 작성")
+EDITOR_READY_SELECTORS = (".se-documentTitle", ".se-title-text")
 SUPPORTED_BLOCKS = ("text", "heading", "quotation", "image", "table", "divider")
 EMOJI_RE = re.compile(
     "^(?:[\U0001f000-\U0001faff]|[\u2600-\u27bf]|[\u2b00-\u2bff])"
@@ -458,6 +459,90 @@ def _restore_prompt_visible(page: Any) -> Any:
 def _assert_no_restore_prompt(page: Any) -> None:
     if _restore_prompt_visible(page) is not None:
         raise PublishError("restore_prompt_present")
+
+
+def _cancel_restore_prompt(page: Any, popup: Any, *, timeout_ms: int = 2000) -> None:
+    button = None
+    try:
+        candidates = popup.locator(SELECTORS["restore_cancel_button"])
+        for index in range(candidates.count()):
+            node = candidates.nth(index)
+            if _is_visible_locator(node):
+                button = node
+                break
+    except Exception:
+        button = None
+    if button is None:
+        try:
+            buttons = popup.locator("button")
+            for index in range(buttons.count()):
+                node = buttons.nth(index)
+                if not _is_visible_locator(node):
+                    continue
+                try:
+                    text = normalize_text(node.inner_text())
+                except Exception:
+                    text = normalize_text(node.text_content() or "")
+                if text == "취소":
+                    button = node
+                    break
+        except Exception:
+            button = None
+    if button is None:
+        raise PublishError("restore_cancel_missing", SELECTORS["restore_popup"])
+    try:
+        button.click(timeout=1000)
+    except Exception as exc:
+        raise PublishError(
+            "restore_cancel_failed", f"{type(exc).__name__}:{exc}"
+        ) from exc
+    waited = 0
+    while _restore_prompt_visible(page) is not None:
+        if waited >= timeout_ms:
+            raise PublishError("restore_cancel_failed", "popup_still_visible")
+        page.wait_for_timeout(50)
+        waited += 50
+
+
+def _editor_title_visible(page: Any) -> bool:
+    for selector in EDITOR_READY_SELECTORS:
+        if _visible_first(page, selector) is not None:
+            return True
+    return False
+
+
+def wait_for_editor_ready(
+    page: Any,
+    *,
+    timeout_ms: int = 20000,
+    allow_restore_cancel: bool = False,
+    poll_ms: int = 50,
+    settle_ms: int = 800,
+) -> None:
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    title_since: float | None = None
+    while True:
+        popup = _restore_prompt_visible(page)
+        if popup is not None:
+            if not allow_restore_cancel:
+                raise PublishError("restore_prompt_present")
+            _cancel_restore_prompt(page, popup)
+            title_since = None
+            continue
+        if _editor_title_visible(page):
+            now = time.monotonic()
+            if title_since is None:
+                title_since = now
+            elif (now - title_since) * 1000.0 >= settle_ms:
+                return
+        else:
+            title_since = None
+        if time.monotonic() >= deadline:
+            raise PublishError(
+                "editor_not_ready",
+                f"selector={EDITOR_READY_SELECTORS[0]},timeout_ms={timeout_ms}",
+            )
+        page.wait_for_timeout(poll_ms)
 
 
 def _split_leading_emoji(text: str) -> tuple[str, str]:
@@ -1296,6 +1381,7 @@ def run_publish(
     *,
     mode: str = "publish",
     delay_ms: int = 500,
+    allow_restore_cancel: bool = False,
 ) -> PublishRecord:
     if mode not in ("publish", "rehearse"):
         raise PublishError("invalid_mode", mode)
@@ -1305,7 +1391,12 @@ def run_publish(
     try:
         with RunLock(cfg.home / "publish.lock"):
             return _run_publish_locked(
-                cfg, post, approval, mode=mode, delay_ms=delay_ms
+                cfg,
+                post,
+                approval,
+                mode=mode,
+                delay_ms=delay_ms,
+                allow_restore_cancel=allow_restore_cancel,
             )
     except LockBusy as exc:
         raise PublishError("publish_lock_busy") from exc
@@ -1318,6 +1409,7 @@ def _run_publish_locked(
     *,
     mode: str,
     delay_ms: int,
+    allow_restore_cancel: bool = False,
 ) -> PublishRecord:
     if mode == "publish":
         with State(cfg.state_path) as state:
@@ -1335,6 +1427,7 @@ def _run_publish_locked(
         navigate(page, editor_url(target.blog_id))
         if login_state(page) != "logged_in":
             raise PublishError("naver_login_required")
+        wait_for_editor_ready(page, allow_restore_cancel=allow_restore_cancel)
         if mode == "rehearse":
             post_id = str(post.get("post_id", "post"))
             receipt_dir = cfg.receipts_dir / post_id
@@ -1356,7 +1449,7 @@ def _run_publish_locked(
                 approval,
                 delay_ms=delay_ms,
                 state=state,
-                publish_timeout_ms=5000,
+                publish_timeout_ms=15000,
             )
     finally:
         work.close()

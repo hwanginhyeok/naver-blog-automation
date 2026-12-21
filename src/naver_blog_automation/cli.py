@@ -552,7 +552,13 @@ def cmd_publish(args) -> int:
         try:
             from . import publish as publish_mod
 
-            record = publish_mod.run_publish(cfg, post, approval, mode=mode)
+            record = publish_mod.run_publish(
+                cfg,
+                post,
+                approval,
+                mode=mode,
+                allow_restore_cancel=bool(getattr(args, "allow_restore_cancel", False)),
+            )
         except NotImplementedError as exc:
             print(f"error: publish_not_implemented: {exc}", file=sys.stderr)
             return 2
@@ -1573,6 +1579,14 @@ def build_parser() -> argparse.ArgumentParser:
     publish_group = publish_parser.add_mutually_exclusive_group()
     publish_group.add_argument("--dry-run", action="store_true")
     publish_group.add_argument("--rehearse", action="store_true")
+    publish_parser.add_argument(
+        "--allow-restore-cancel",
+        action="store_true",
+        help=(
+            "explicitly cancel a leftover auto-save draft-restore prompt "
+            "(discards that draft); default refuses restore_prompt_present"
+        ),
+    )
     publish_parser.set_defaults(func=cmd_publish)
 
     verify_parser = sub.add_parser("verify", help="verify a published post outcome")

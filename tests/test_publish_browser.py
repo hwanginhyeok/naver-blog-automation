@@ -10,7 +10,8 @@ import pytest
 
 import naver_blog_automation.publish as publish_mod
 from naver_blog_automation.gate import post_digest
-from naver_blog_automation.models import Approval
+from naver_blog_automation.models import Approval, PublishAttempt
+from naver_blog_automation.outcome import verify_post
 from naver_blog_automation.publish import (
     PublishError,
     PublishTarget,
@@ -23,6 +24,7 @@ from naver_blog_automation.publish import (
     login_state,
     publish,
     rehearse,
+    wait_for_editor_ready,
 )
 from naver_blog_automation.state import State
 
@@ -32,6 +34,7 @@ PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
 MOCK_EDITOR = Path(__file__).parent / "fixtures" / "mock_editor.html"
+MOCK_POST = Path(__file__).parent / "fixtures" / "mock_post.html"
 
 
 @pytest.fixture(autouse=True)
@@ -443,3 +446,139 @@ def test_timeout_after_commit_marks_unknown_without_retry(page, tmp_path):
     assert mock["submitClicks"] == 1
     assert mock["layerOpens"] == 1
     assert mock["saveClicks"] == 0
+
+
+class _FakeWork:
+    def __init__(self, tab):
+        self.page = tab
+
+    def close(self):
+        return None
+
+
+def _patch_run_publish(monkeypatch, page, **params):
+    monkeypatch.setattr(publish_mod, "navigate", lambda tab, url, **kw: tab.goto(_url(**params)))
+    from naver_blog_automation import browser as browser_mod
+
+    monkeypatch.setattr(browser_mod, "attach", lambda endpoint: _FakeWork(page))
+
+
+def test_wait_for_editor_ready_waits_for_delayed_title(page):
+    _goto(page, ready_delay_ms="250")
+    wait_for_editor_ready(page, timeout_ms=3000, poll_ms=25, settle_ms=50)
+    assert page.locator(".se-documentTitle").is_visible()
+
+
+def test_wait_for_editor_ready_default_refuses_restore_without_click(page):
+    _goto(page, restore="1")
+    with pytest.raises(PublishError) as exc:
+        wait_for_editor_ready(page, timeout_ms=3000, poll_ms=25, settle_ms=50)
+    assert exc.value.reason == "restore_prompt_present"
+    mock = page.evaluate("window.__mock")
+    assert mock["restoreCancelClicks"] == 0
+    assert mock["restoreConfirmClicks"] == 0
+
+
+def test_wait_for_editor_ready_allow_restore_cancel_clicks_cancel(page):
+    _goto(page, restore="1")
+    wait_for_editor_ready(
+        page, timeout_ms=3000, allow_restore_cancel=True, poll_ms=25, settle_ms=50
+    )
+    mock = page.evaluate("window.__mock")
+    assert mock["restoreCancelClicks"] == 1
+    assert mock["restoreConfirmClicks"] == 0
+    assert page.locator("#restore-popup").is_hidden()
+
+
+def test_wait_for_editor_ready_catches_restore_popup_after_title(page):
+    _goto(page, restore="1", restore_delay_ms="200")
+    with pytest.raises(PublishError) as exc:
+        wait_for_editor_ready(page, timeout_ms=3000, poll_ms=25, settle_ms=800)
+    assert exc.value.reason == "restore_prompt_present"
+    assert page.evaluate("window.__mock")["restoreCancelClicks"] == 0
+
+
+def test_wait_for_editor_ready_cancels_delayed_restore_when_allowed(page):
+    _goto(page, restore="1", restore_delay_ms="200")
+    wait_for_editor_ready(
+        page, timeout_ms=4000, allow_restore_cancel=True, poll_ms=25, settle_ms=400
+    )
+    mock = page.evaluate("window.__mock")
+    assert mock["restoreCancelClicks"] == 1
+    assert mock["restoreConfirmClicks"] == 0
+    assert page.locator("#restore-popup").is_hidden()
+
+
+def test_wait_for_editor_ready_timeout_raises_named_error(page):
+    _goto(page, ready_delay_ms="5000")
+    with pytest.raises(PublishError) as exc:
+        wait_for_editor_ready(page, timeout_ms=200, poll_ms=25, settle_ms=100)
+    assert exc.value.reason == "editor_not_ready"
+    assert "timeout_ms=200" in exc.value.detail
+
+
+def test_run_publish_rehearse_waits_for_delayed_editor(page, cfg_factory, monkeypatch):
+    monkeypatch.setattr(publish_mod, "_close_page_quietly", lambda tab: None)
+    _patch_run_publish(monkeypatch, page, ready_delay_ms="250")
+    cfg = cfg_factory(blog_id="demo-blog")
+    post = _post(blocks=[{"type": "text", "text": "첫 번째 문단입니다."}])
+    record = publish_mod.run_publish(cfg, post, _approval(post), mode="rehearse", delay_ms=10)
+    assert record.status == "rehearsed"
+    assert record.target_url and Path(record.target_url).is_file()
+
+
+def test_run_publish_rehearse_default_refuses_restore(page, cfg_factory, monkeypatch):
+    _patch_run_publish(monkeypatch, page, restore="1")
+    cfg = cfg_factory(blog_id="demo-blog")
+    post = _post(blocks=[{"type": "text", "text": "첫 번째 문단입니다."}])
+    with pytest.raises(PublishError) as exc:
+        publish_mod.run_publish(cfg, post, _approval(post), mode="rehearse", delay_ms=10)
+    assert exc.value.reason == "restore_prompt_present"
+    mock = page.evaluate("window.__mock")
+    assert mock["restoreCancelClicks"] == 0
+    assert mock["restoreConfirmClicks"] == 0
+
+
+def test_run_publish_rehearse_allow_restore_cancel_proceeds(page, cfg_factory, monkeypatch):
+    monkeypatch.setattr(publish_mod, "_close_page_quietly", lambda tab: None)
+    _patch_run_publish(monkeypatch, page, restore="1")
+    cfg = cfg_factory(blog_id="demo-blog")
+    post = _post(blocks=[{"type": "text", "text": "첫 번째 문단입니다."}])
+    record = publish_mod.run_publish(
+        cfg, post, _approval(post), mode="rehearse", delay_ms=10, allow_restore_cancel=True
+    )
+    assert record.status == "rehearsed"
+    mock = page.evaluate("window.__mock")
+    assert mock["restoreCancelClicks"] == 1
+    assert mock["restoreConfirmClicks"] == 0
+
+
+def test_verify_post_reads_postview_iframe_frame_and_private_marker(
+    page, cfg_factory, monkeypatch
+):
+    from naver_blog_automation import browser as browser_mod
+
+    monkeypatch.setattr(browser_mod, "attach", lambda endpoint: _FakeWork(page))
+    cfg = cfg_factory(blog_id="demo-blog")
+    post = {
+        "post_id": "2026-01-05-postview-1a2b",
+        "title": "제목",
+        "category": "",
+        "tags": [],
+        "visibility": "private",
+        "blocks": [{"type": "text", "text": "문단 하나"}],
+    }
+    attempt = PublishAttempt(
+        attempt_id="att1",
+        post_id=post["post_id"],
+        digest="digest",
+        visibility="private",
+        status="published",
+        target_url=MOCK_POST.resolve().as_uri(),
+    )
+    outcome = verify_post(cfg, post, attempt)
+    assert outcome.status == "verified"
+    assert outcome.observed["visibility"] == "private"
+    assert outcome.observed["mismatches"] == []
+    assert outcome.receipt_path
+    assert Path(outcome.receipt_path).parent == cfg.receipts_dir / post["post_id"]

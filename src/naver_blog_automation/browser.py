@@ -59,6 +59,7 @@ SELECTORS = {
     "category_button": '[data-click-area="tpb*i.category"]',
     "category_option": '[data-category="{category}"]',
     "restore_popup": ".se-popup-alert-confirm",
+    "restore_cancel_button": ".se-popup-button-cancel",
     "publish_confirm": ".se-popup-alert-confirm",
     "publish_confirm_button": ".se-popup-button-confirm",
     "published_url": "[data-published-url]",

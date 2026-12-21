@@ -590,12 +590,21 @@
       restorePopup.hidden = true;
     });
     if (params.get("restore") === "1") {
-      restorePopup.hidden = false;
+      var restoreShow = function () { restorePopup.hidden = false; };
+      var restoreDelay = parseInt(params.get("restore_delay_ms") || "0", 10);
+      if (restoreDelay > 0) { setTimeout(restoreShow, restoreDelay); } else { restoreShow(); }
     }
 
     if (params.get("login_required") === "1" || params.get("logged_out") === "1" || params.get("login") === "1") {
       var loginHost = document.getElementById("login-host");
       loginHost.innerHTML = '<form class="login-form" action="/login"><label>비밀번호 <input type="password" name="pw"></label></form>';
+    }
+
+    var readyDelay = parseInt(params.get("ready_delay_ms") || "0", 10);
+    if (readyDelay > 0) {
+      var docTitle = document.querySelector(".se-documentTitle");
+      docTitle.hidden = true;
+      setTimeout(function () { docTitle.hidden = false; }, readyDelay);
     }
 
     updatePlaceholder();
