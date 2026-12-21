@@ -14,6 +14,9 @@
 {{ item }}
 {% endfor %}{% else %}- 없음
 {% endif %}
+{% if persona_prompt %}## 페르소나 (문체)
+{{ persona_prompt }}
+{% endif %}
 ## 작성 규칙
 - 한국어로 자연스럽게 작성한다.
 - 출력은 JSON 객체 하나만 한다. 필드: post_id, title, category, tags, visibility, blocks, sources.

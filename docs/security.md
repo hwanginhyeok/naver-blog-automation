@@ -40,3 +40,14 @@
 - 이 공개 저장소에는 일반 데모 값(`your-naver-blog-id`, `example.go.kr`, `example.com`)만 둡니다.
 - 실제 블로그 아이디, 실명, 개인 홈 디렉터리 경로, 실제 글 URL, 쿠키, 스크린샷, 비밀값을 커밋하지 마세요.
 - 테스트는 네트워크나 실제 네이버에 접속하지 않으며, 로컬 모의 편집기(`tests/fixtures/mock_editor.html`)와 주입한 가짜 HTTP/드라이버만 사용합니다.
+
+
+## 6. v0.2 추가: 페르소나·댓글 자동화 위험과 기본값
+
+- 댓글 자동화는 글 발행보다 계정 제재 위험이 큽니다. 네이버는 비공식 자동화, 반복적·홍보성 댓글, 자동 팔로우/언팔로우를 제한할 수 있으며 정책은 예고 없이 바뀝니다. 이 키트는 댓글 자동 탐색, 자동 팔로우, 대량 댓글 작성 기능을 두지 않습니다.
+- 보수적 기본 상한: KST 날짜 기준 게시 성공 하루 10건(`comments.max_per_day`), 게시 간 최소 300초 5분(`comments.min_interval_seconds`), 대기 답글 50건(`comments.max_pending`). 상한을 낮추는 방향으로만 조정하고, 대량 댓글에 사용하지 마세요.
+- 기본 존댓말 가드(`comments.require_polite: true`)는 해요체/존댓말로 끝나지 않는 답글을 최대 3회 교정 후 거부합니다(`comment_polite_guard`). 스팸 댓글과 내 블로그(`blog_id`) 작성 댓글은 가져올 때 `skipped`로 두고 초안을 만들지 않습니다.
+- 답글 초안은 마크업(HTML, 마크다운, 편집기 토큰, 체크리스트/목록 기호)을 제거하고 링크·URL을 금지합니다(`comment_link_forbidden`). 페르소나 신원 용어·금지 표현이 글/댓글에 나타나면 `persona_identity_leak`로 거부합니다.
+- 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
+- 수집한 댓글(작성자, 본문, 게시글 URL), 페르소나 표본과 프로필, 답글 영수증은 `NAVER_BLOG_HOME` 아래 로컬에만 저장됩니다. 개인정보가 포함될 수 있으므로 `state.db`, `persona/`, `receipts/`를 공개 저장소·외부로 내보내지 마세요. 알림 웹훅에는 댓글 본문을 보내지 않습니다.
+- **검증 상태(v0.2):** 페르소나와 댓글 기능은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 주입한 가짜 LLM 전송으로만 검증되었으며 실제 네이버 댓글 DOM·등록·검증은 미검증입니다. `browser.py SELECTORS`의 댓글 선택자는 best-effort입니다. 실제 게시 전에 반드시 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요.

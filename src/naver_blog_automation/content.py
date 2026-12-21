@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from .config import TEMPLATES_DIR, Config, resolve_knowledge_dir
 from .llm import chat_completion
 from .models import Post, Topic, block_shape_errors, canonical_post
+from .persona import PersonaProfile, identity_leaks, persona_prompt
 
 SYSTEM_PROMPT = (
     "You are a Korean blog editor. Respond with exactly one Canonical Post JSON object "
@@ -50,7 +51,12 @@ def _prompt_environment() -> Environment:
     )
 
 
-def build_prompt(topic: Topic, cfg: Config, knowledge: Sequence[str]) -> list[dict]:
+def build_prompt(
+    topic: Topic,
+    cfg: Config,
+    knowledge: Sequence[str],
+    persona: PersonaProfile | dict | None = None,
+) -> list[dict]:
     template = _prompt_environment().get_template("prompts/post.md")
     rendered = template.render(
         topic=topic.model_dump(),
@@ -58,6 +64,7 @@ def build_prompt(topic: Topic, cfg: Config, knowledge: Sequence[str]) -> list[di
         visibility=cfg.visibility,
         official_suffixes=list(cfg.official_suffixes),
         official_hosts=list(cfg.official_hosts),
+        persona_prompt=persona_prompt(persona, "blog"),
     )
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -110,20 +117,63 @@ def validate_post_data(data: dict) -> dict:
     return canonical_post(model)
 
 
+def _post_texts(post: dict) -> list[str]:
+    texts: list[str] = []
+    for key in ("title", "category"):
+        if isinstance(post.get(key), str):
+            texts.append(post[key])
+    tags = post.get("tags")
+    if isinstance(tags, list):
+        texts.extend(str(tag) for tag in tags if tag is not None)
+    blocks = post.get("blocks")
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, dict):
+            continue
+        for key in ("text", "source", "alt", "caption", "url"):
+            if isinstance(block.get(key), str):
+                texts.append(block[key])
+        rows = block.get("rows")
+        for row in rows if isinstance(rows, list) else []:
+            for cell in row if isinstance(row, list) else []:
+                if cell is not None:
+                    texts.append(str(cell))
+    sources = post.get("sources")
+    for source in sources if isinstance(sources, list) else []:
+        if isinstance(source, dict):
+            for key in ("title", "url"):
+                if isinstance(source.get(key), str):
+                    texts.append(source[key])
+    return texts
+
+
+def _persona_leak_error(post: dict, persona: PersonaProfile | dict | None) -> ContentError | None:
+    if persona is None:
+        return None
+    leaks: list[str] = []
+    for text in _post_texts(post):
+        for leak in identity_leaks(text, persona):
+            if leak not in leaks:
+                leaks.append(leak)
+    if leaks:
+        return ContentError("persona_identity_leak", ",".join(leaks))
+    return None
+
+
 def generate_post(
     topic: Topic,
     cfg: Config,
     knowledge: Sequence[str],
     *,
+    persona: PersonaProfile | dict | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict:
-    messages: list[dict[str, Any]] = list(build_prompt(topic, cfg, knowledge))
+    messages: list[dict[str, Any]] = list(build_prompt(topic, cfg, knowledge, persona))
     last_error: ContentError | None = None
     for attempt in range(2):
         content = chat_completion(messages, cfg, transport=transport)
         try:
             data = parse_llm_json(content)
-            return validate_post_data(data)
+            post = validate_post_data(data)
         except ContentError as exc:
             last_error = exc
             if attempt == 0:
@@ -138,6 +188,11 @@ def generate_post(
                         ),
                     },
                 ]
+            continue
+        leak = _persona_leak_error(post, persona)
+        if leak is not None:
+            raise leak
+        return post
     assert last_error is not None
     raise last_error
 

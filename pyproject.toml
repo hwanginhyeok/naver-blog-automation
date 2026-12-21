@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "naver-blog-automation"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local-first Naver Blog automation kit: collect sources, draft, verify, approve and publish with a human gate."
 readme = "README.md"
 requires-python = ">=3.12"

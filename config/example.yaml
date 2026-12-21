@@ -10,6 +10,26 @@ knowledge_dir: "knowledge"
 media:
   width: 1200
   height: 630
+# v0.2 defaults. persona.active is the fallback when the state setting
+# `active_persona` (set by `naver-blog persona use`) is unset.
+persona:
+  active: null
+comments:
+  max_per_day: 10             # conservative cap, KST day, counted on posted attempts
+  min_interval_seconds: 300   # between posted comments
+  require_polite: true        # default 해요체/존댓말 endings; 반말 endings rejected
+  max_length: 220
+  max_pending: 50             # pending reply backlog cap
+  delay_ms: 500
+exposure:
+  top_n: 30
+  delay_seconds: 2.0
+growth:
+  default_days: 30
+engagement:
+  max_actions_per_day: 5
+  cooldown_days: 14
+  focus_tags: []
 # Optional relevance and off-audience keyword lists:
 keywords: []
 off_audience_keywords: ["연예", "스포츠", "부고", "운세"]

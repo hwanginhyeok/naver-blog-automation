@@ -1,4 +1,4 @@
-# Naver Blog Automation Kit (v0.1)
+# Naver Blog Automation Kit (v0.2)
 
 로컬에서 혼자 운영하는 네이버 블로그 자동화 파이프라인입니다: 소스 수집 → 토픽 선별 → 한국어 초안 생성(LLM) → 결정론적 검증 → 표지·미리보기 이미지 → 사람 승인 게이트(digest) → SmartEditor 발행(기본 비공개) → 발행 결과 검증. 파이프라인 단계는 멱등하고 실패 시 멈추며(fail-closed), `--dry-run` 경로가 있습니다. 발행은 글당 한 번만 허용됩니다(`started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부하고 자동 재시도하지 않음). 승인 없이는 절대 발행하지 않습니다.
 
@@ -105,7 +105,7 @@ naver-blog schedule print [--format launchd|cron]
 uv run ruff check .
 uv run pytest -q
 NAVER_BLOG_BROWSER_TESTS=1 uv run pytest -q   # Playwright Chromium 필요
-python3 scripts/check_blocks.py                # 블록도 data-block ↔ 모듈 파일 14개 일치
+python3 scripts/check_blocks.py                # 블록도 data-block ↔ 모듈 파일 19개 일치
 ```
 
 기본 테스트 스위트는 네트워크·실제 Chrome 없이 오프라인으로 돕니다. Playwright 실제 스크린샷 테스트는 `browser` 마커가 붙어 있고 `NAVER_BLOG_BROWSER_TESTS=1`일 때만 실행됩니다.
@@ -119,3 +119,51 @@ v0.1에서 인터페이스만 두는 것(미구현): 댓글 모니터링·답글
 ## 라이선스
 
 MIT — [LICENSE](LICENSE) 참고. Copyright (c) 2026 hwanginhyeok.
+
+
+## v0.2 추가: 페르소나와 댓글
+
+**페르소나.** 표본 글에서 어투(해요체/합니다체/반말 비율), 문장·문단 길이, 이모지·문장부호 빈도, 구조 습관, 금지어와 신원 용어를 뽑아 `persona/<name>.json`과 state에 저장합니다.
+
+```bash
+uv run naver-blog persona extract --name my-style --from sample1.md sample2.md --identity-term demo-blog
+uv run naver-blog persona list
+uv run naver-blog persona show my-style
+uv run naver-blog persona use my-style          # 활성 페르소나(state 설정 active_persona)
+uv run naver-blog draft --date 2026-01-05 --persona my-style   # 호출 시점 덮어쓰기
+```
+
+- 활성 페르소나 우선순위는 state 설정 `active_persona` > config `persona.active` > 없음이며, `draft --persona NAME`이 호출 시점에 덮어씁니다. `run`도 활성 페르소나를 사용합니다.
+- 블로그 글에는 어투·어미·길이·구조 습관·블로그 규칙을, 댓글/답글에는 어투·어미·이모지 빈도·금지어·신원 용어·댓글 규칙만 주입합니다(블로그 구조 습관·규칙은 댓글에 넣지 않음).
+- 생성된 글에 신원 용어나 금지 표현이 들어가면 `persona_identity_leak`로 거부합니다. LLM 보강은 선택(`--llm`)이며 실패하면 결정론적 결과로 폴백합니다.
+
+**댓글.** 댓글을 가져와 분류(`question`/`praise`/`spam`/`other`)하고, 활성 페르소나의 댓글 슬라이스로 답글 초안을 만든 뒤, 사람이 digest로 승인한 답글만 한 번 게시합니다.
+
+```bash
+uv run naver-blog comments import comments.json
+uv run naver-blog comments collect --post-url https://blog.example/123 --dry-run
+uv run naver-blog comments list [--status new]
+uv run naver-blog comments draft --all --dry-run        # 계획만 출력, LLM/브라우저 없음
+uv run naver-blog comments draft --all
+uv run naver-blog comments show <reply_id>
+uv run naver-blog comments approve <reply_id> --digest <sha256>
+uv run naver-blog comments reject <reply_id> --note "이유"
+uv run naver-blog comments post <reply_id> --dry-run    # 브라우저 열지 않고 계획만
+uv run naver-blog comments post <reply_id> --rehearse   # 먼저 리허설: 입력+되읽기+영수증, 등록 안 누름
+uv run naver-blog comments post <reply_id>
+uv run naver-blog comments verify <reply_id>
+uv run naver-blog comments stats
+```
+
+**v0.2 안전 기본값**
+
+- 댓글 게시는 승인 digest가 정확히 일치해야 하며(`not_approved`, `digest_mismatch`), 승인 전에는 거부합니다.
+- 보수적 상한: KST 날짜 기준 게시 성공 `max_per_day: 10`, 게시 간 최소 `min_interval_seconds: 300`(5분), 대기 답글 `max_pending: 50`을 넘으면 `comment_daily_cap_reached` / `comment_interval_not_elapsed` / `comment_backlog_cap_reached`로 멈춥니다.
+- 기본 존댓말 가드(`require_polite: true`): 해요체/존댓말로 끝나지 않으면 최대 3회 교정 후 `comment_polite_guard`로 거부합니다.
+- 마크업 정리: HTML 태그, 마크다운(`** __ # ` 백틱), 편집기 토큰(`[H2]`, `[unknown_01]`), 체크리스트 기호, 다중 행 목록 기호를 제거하고 공백을 정리합니다. 링크·URL은 `comment_link_forbidden`, 신원 누출은 `persona_identity_leak`, 빈 답글은 `comment_empty`로 거부합니다. 길이는 `max_length: 220`자로 자릅니다.
+- 스팸 댓글(`spam`)과 자기 글 작성자(`blog_id`) 댓글은 가져올 때 `skipped`로 두고 초안을 만들지 않습니다.
+- 댓글 게시도 글 발행과 같은 once-only 규칙입니다: 같은 답글에 `posted`/`unknown`/`started` 시도가 있으면 `comment_already_posted` / `comment_outcome_unknown` / `comment_in_progress`로 막고, 등록 클릭 이후 실패는 `unknown`으로 기록하며 자동 재시도하지 않습니다. `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`). 등록 전 실패(`failed`)만 재시도할 수 있습니다.
+- 자동 팔로우·언팔로우·대량 댓글·자동 탐색은 없습니다. 계획(`comments draft --dry-run`)과 리허설(`--rehearse`)이 기본 확인 경로입니다.
+- **검증 상태(v0.2):** 페르소나·댓글 기능은 로컬 모의 댓글 페이지(`tests/fixtures/mock_comment.html`)와 가짜 LLM 전송으로만 검증되었습니다. 실제 네이버 댓글 DOM·등록 화면은 미검증이며, 실제 사용 전 자기 블로그에서 `--rehearse`로 먼저 확인하세요.
+
+**English (v0.2 short).** v0.2 adds personas and comments. `persona extract/show/list/use` builds a deterministic Korean style profile from sample posts (endings, lengths, emoji/punctuation rates, structure, forbidden/identity terms) with optional LLM enrichment; `draft --persona NAME` or the active persona injects a blog-only slice into post prompts, while comment/reply prompts get only tone, endings, emoji rate, forbidden/identity terms and comment rules. Identity leaks refuse generation (`persona_identity_leak`). `comments import/collect/list/show/draft/approve/reject/post/verify/stats` triages comments (`question`/`praise`/`spam`/`other`, spam skipped), drafts polite Korean replies with markup stripped and no links (`comment_link_forbidden`, `comment_polite_guard`, `comment_empty`), stores pending replies with a digest-bound approval, and posts once through loopback CDP after `--dry-run`/`--rehearse`. Conservative defaults: 10 posted replies per KST day (`comment_daily_cap_reached`), 5 minutes between posts (`comment_interval_not_elapsed`), 50 pending backlog (`comment_backlog_cap_reached`), once-only attempts with no auto-retry after submit (`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), and `comments.lock` (`comment_lock_busy`). No auto-follow or mass commenting; v0.2 is mock-verified only and live Naver comment posting remains unverified.

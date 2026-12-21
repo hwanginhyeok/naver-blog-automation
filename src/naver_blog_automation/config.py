@@ -29,6 +29,44 @@ class MediaConfig(BaseModel):
     height: int = Field(default=630, gt=0)
 
 
+class PersonaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    active: str | None = None
+
+
+class CommentsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_per_day: int = Field(default=10, ge=0)
+    min_interval_seconds: int = Field(default=300, ge=0)
+    require_polite: bool = True
+    max_length: int = Field(default=220, gt=0)
+    max_pending: int = Field(default=50, ge=0)
+    delay_ms: int = Field(default=500, ge=0)
+
+
+class ExposureConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    top_n: int = Field(default=30, gt=0)
+    delay_seconds: float = Field(default=2.0, ge=0)
+
+
+class GrowthConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_days: int = Field(default=30, gt=0)
+
+
+class EngagementConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_actions_per_day: int = Field(default=5, ge=0)
+    cooldown_days: int = Field(default=14, ge=0)
+    focus_tags: list[str] = Field(default_factory=list)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -43,6 +81,11 @@ class Config(BaseModel):
     visibility: Literal["private", "public"] = "private"
     knowledge_dir: str = "knowledge"
     media: MediaConfig = Field(default_factory=MediaConfig)
+    persona: PersonaConfig = Field(default_factory=PersonaConfig)
+    comments: CommentsConfig = Field(default_factory=CommentsConfig)
+    exposure: ExposureConfig = Field(default_factory=ExposureConfig)
+    growth: GrowthConfig = Field(default_factory=GrowthConfig)
+    engagement: EngagementConfig = Field(default_factory=EngagementConfig)
     keywords: list[str] = Field(default_factory=list)
     off_audience_keywords: list[str] = Field(
         default_factory=lambda: ["연예", "스포츠", "부고", "운세"]
@@ -86,6 +129,10 @@ class Config(BaseModel):
     @property
     def knowledge_path(self) -> Path:
         return resolve_knowledge_dir(self)
+
+    @property
+    def persona_dir(self) -> Path:
+        return self.home / "persona"
 
 
 def default_home(env: Mapping[str, str] | None = None) -> Path:
@@ -181,6 +228,24 @@ def _default_config_yaml() -> str:
         "media:\n"
         "  width: 1200\n"
         "  height: 630\n"
+        "persona:\n"
+        "  active: null\n"
+        "comments:\n"
+        "  max_per_day: 10\n"
+        "  min_interval_seconds: 300\n"
+        "  require_polite: true\n"
+        "  max_length: 220\n"
+        "  max_pending: 50\n"
+        "  delay_ms: 500\n"
+        "exposure:\n"
+        "  top_n: 30\n"
+        "  delay_seconds: 2.0\n"
+        "growth:\n"
+        "  default_days: 30\n"
+        "engagement:\n"
+        "  max_actions_per_day: 5\n"
+        "  cooldown_days: 14\n"
+        "  focus_tags: []\n"
         "keywords: []\n"
         'off_audience_keywords: ["연예", "스포츠", "부고", "운세"]\n'
     )

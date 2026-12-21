@@ -109,3 +109,50 @@ python3 scripts/check_blocks.py
 ```
 
 오프라인 단위 테스트는 네트워크·실제 Chrome 없이 실행됩니다. 브라우저 스크린샷 테스트는 `NAVER_BLOG_BROWSER_TESTS=1`일 때만 실행되며 Chromium 설치가 필요합니다.
+
+
+## 8. v0.2: 페르소나와 댓글
+
+### 페르소나
+
+```bash
+uv run naver-blog persona extract --name my-style --from sample1.md sample2.md \
+  --identity-term demo-blog --llm
+uv run naver-blog persona show my-style
+uv run naver-blog persona list
+uv run naver-blog persona use my-style
+uv run naver-blog draft --date 2026-01-05 --persona my-style
+```
+
+- `extract`는 표본 글에서 해요체/합니다체/반말 어미 비율, 평균 문장·문단 길이, 이모지·느낌표·물음표 빈도, 목록·소제목·인사말·CTA 구조 습관을 결정론적으로 계산합니다. `--llm`은 선택이며 실패하거나 JSON이 잘못되면 결정론적 결과로 폴백합니다.
+- 프로필은 `$NAVER_BLOG_HOME/persona/<name>.json`과 state `personas`에 저장됩니다. 활성 페르소나는 state 설정 `active_persona`가 config `persona.active`보다 우선하며, `draft --persona NAME`은 호출 시점에만 덮어씁니다. `run`도 활성 페르소나를 사용합니다.
+- 블로그 프롬프트에는 어투·어미·길이·구조 습관·블로그 규칙이 들어가고, 댓글/답글에는 어투·어미·이모지 빈도·금지어·신원 용어·댓글 규칙만 들어갑니다. `identity_terms`/`forbidden`이 결과에 나타나면 `persona_identity_leak`로 거부합니다.
+
+### 댓글
+
+```bash
+# 댓글 가져오기/수집
+uv run naver-blog comments import comments.json
+uv run naver-blog comments collect --post-url https://blog.example/123 --dry-run
+uv run naver-blog comments collect --post-url https://blog.example/123
+uv run naver-blog comments list --status new
+
+# 초안 → 승인 → 게시(리허설 먼저) → 검증
+uv run naver-blog comments draft --all --dry-run
+uv run naver-blog comments draft --all
+uv run naver-blog comments show <reply_id>
+uv run naver-blog comments approve <reply_id> --digest <sha256>
+uv run naver-blog comments post <reply_id> --dry-run
+uv run naver-blog comments post <reply_id> --rehearse   # 입력+되읽기+영수증, 등록 버튼 누르지 않음
+uv run naver-blog comments post <reply_id>
+uv run naver-blog comments verify <reply_id>
+uv run naver-blog comments stats
+```
+
+- `import`는 `{comment_id, post_url, text, author?, post_id?}` 목록을 `(post_url, comment_id)`로 중복 제거하고 `question`/`praise`/`spam`/`other`로 분류합니다. `spam`과 내 블로그 아이디(`blog_id`)가 쓴 댓글은 `skipped`로 저장되고 초안 대상에서 빠집니다.
+- `draft`는 새 댓글의 답글을 해요체/존댓말 1~2문장으로 만들고 마크업을 제거합니다. 링크/URL(`comment_link_forbidden`), 신원 누출(`persona_identity_leak`), 빈 답글(`comment_empty`)은 거부하고, 존댓말이 아니면 최대 3회 교정 후 `comment_polite_guard`로 멈춥니다. 길이는 `comments.max_length`(기본 220자)로 자릅니다.
+- 승인은 `sha256(comment_id\npost_url\ntext)` digest와 정확히 일치해야 하며(`digest_mismatch`), 승인 전 `post`는 `not_approved`로 거부합니다.
+- 상한은 게시 전에 확인합니다: KST 날짜 기준 게시 성공 `comments.max_per_day`(기본 10), 마지막 게시 후 `comments.min_interval_seconds`(기본 300초), 대기 답글 `comments.max_pending`(기본 50). 초과 시 각각 `comment_daily_cap_reached`, `comment_interval_not_elapsed`, `comment_backlog_cap_reached`로 멈춥니다.
+- 게시는 글 발행과 같은 once-only 규칙입니다. 같은 답글에 `posted`/`unknown`/`started` 시도가 있으면 `comment_already_posted`/`comment_outcome_unknown`/`comment_in_progress`로 거부하고, 등록 클릭 후 예외는 `unknown`으로 기록하며 자동 재시도하지 않습니다. `comments.lock`이 겹치면 `comment_lock_busy`입니다. `failed`(클릭 전 실패)만 다시 시도할 수 있습니다.
+- `verify`는 로그인된 댓글 목록에서 답글 본문을 찾아 `verified`/`mismatch`/`unverified`를 기록하고 `receipts/comments/<reply_id>/`에 JSON/PNG 영수증을 남깁니다. 세션이 없거나 게시 시도가 없으면 각각 `unverified`/`no_comment_attempt`입니다.
+- **검증 상태(v0.2):** 페르소나·댓글 흐름은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 가짜 LLM으로만 검증되었고 실제 네이버 댓글 화면은 미검증입니다. 실제 게시 전에 반드시 `--rehearse`로 먼저 확인하세요.

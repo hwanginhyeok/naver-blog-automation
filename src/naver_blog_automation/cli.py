@@ -13,7 +13,21 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from . import __version__
+from .browser import SELECTORS as BROWSER_SELECTORS
 from .collectors import CollectResult, SourceError, collect, load_sources
+from .comments import (
+    CommentError,
+    approve_reply,
+    check_comment_caps,
+    collect_comments,
+    comment_stats,
+    draft_replies,
+    import_comments,
+    reject_reply,
+    require_approved_reply,
+    run_comment_post,
+    verify_reply,
+)
 from .compose import ComposeError, build_compose_plan, compose, preview_html
 from .config import Config, ConfigError, default_home, init_home, load_config
 from .content import ContentError, generate_post, load_knowledge
@@ -31,6 +45,15 @@ from .media import render_cover, render_preview
 from .models import PublishAttempt, Source, Topic, utc_now_iso
 from .notify import notify
 from .ops import doctor, stats
+from .persona import (
+    PersonaError,
+    extract_from_files,
+    get_active_persona,
+    list_personas,
+    load_persona,
+    save_persona,
+    set_active_persona,
+)
 from .schedule import render_schedule
 from .state import LockBusy, RunLock, State
 from .topics import is_draft_day, load_coverage, pick_eligible, score_item
@@ -119,6 +142,7 @@ def _save_generated_post(
     day: date,
     topic: Topic,
     post_id: str,
+    persona=None,
 ) -> dict:
     knowledge = load_knowledge(cfg)
     item = state.get_item(topic.item_id) if topic.item_id else None
@@ -130,7 +154,7 @@ def _save_generated_post(
     )
     started = utc_now_iso()
     try:
-        post = generate_post(prompt_topic, cfg, knowledge)
+        post = generate_post(prompt_topic, cfg, knowledge, persona=persona)
     except (ContentError, LLMError) as exc:
         reason = getattr(exc, "reason", str(exc))
         state.record_run(
@@ -334,8 +358,16 @@ def cmd_draft(args) -> int:
                 f"title={candidate.title!r}{regeneration}"
             )
             return 0
+        persona = None
+        if getattr(args, "persona", None):
+            persona = load_persona(state, args.persona)
+            if persona is None:
+                print(f"error: persona_not_found:{args.persona}", file=sys.stderr)
+                return 1
+        else:
+            persona = get_active_persona(state, cfg)
         try:
-            info = _save_generated_post(cfg, state, day, candidate, post_id)
+            info = _save_generated_post(cfg, state, day, candidate, post_id, persona=persona)
         except (ContentError, LLMError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -689,7 +721,8 @@ def _run_pipeline(cfg: Config, state: State, day: date, args) -> int:
         )
         return 0
     try:
-        info = _save_generated_post(cfg, state, day, candidate, post_id)
+        persona = get_active_persona(state, cfg)
+        info = _save_generated_post(cfg, state, day, candidate, post_id, persona=persona)
     except (ContentError, LLMError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         state.record_run(
@@ -881,6 +914,352 @@ def cmd_schedule_print(args) -> int:
     return 0
 
 
+
+# persona and comments commands
+
+
+def cmd_persona_extract(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        try:
+            profile = extract_from_files(
+                args.from_files,
+                name=args.name,
+                identity_terms=args.identity_term or (),
+                llm=True if args.llm else None,
+                cfg=cfg,
+            )
+        except PersonaError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        save_persona(state, profile)
+        path = cfg.persona_dir / f"{profile.name}.json"
+    print(
+        f"persona {profile.name}: samples={profile.sample_count} tone={profile.tone} "
+        f"habits={','.join(profile.structure_habits) or 'none'}"
+    )
+    print(f"saved {path}")
+    return 0
+
+
+def _active_persona_name(cfg: Config, state: State) -> str | None:
+    name = state.get_setting("active_persona")
+    if not name and cfg.persona.active:
+        name = cfg.persona.active
+    return str(name) if name else None
+
+
+def cmd_persona_show(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg, dry_run=False) as state:
+        name = args.name or _active_persona_name(cfg, state)
+        if not name:
+            print("error: no_persona_selected", file=sys.stderr)
+            return 1
+        profile = load_persona(state, name)
+        if profile is None:
+            print(f"error: persona_not_found:{name}", file=sys.stderr)
+            return 1
+        print(json.dumps(profile.model_dump(), ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_persona_list(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        profiles = list_personas(state)
+        active = _active_persona_name(cfg, state)
+    if not profiles:
+        print("(no personas)")
+        return 0
+    for profile in profiles:
+        marker = "*" if profile.name == active else " "
+        print(
+            f"{marker} {profile.name}\ttone={profile.tone}\tsamples={profile.sample_count}"
+            f"\tcreated_at={profile.created_at}"
+        )
+    return 0
+
+
+def cmd_persona_use(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        if load_persona(state, args.name) is None:
+            print(f"error: persona_not_found:{args.name}", file=sys.stderr)
+            return 1
+        set_active_persona(state, args.name)
+    print(f"active persona: {args.name}")
+    return 0
+
+
+def cmd_comments_import(args) -> int:
+    cfg = load_config()
+    try:
+        data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"error: comment_file_invalid:{exc}", file=sys.stderr)
+        return 1
+    if isinstance(data, dict) and "comments" in data:
+        data = data["comments"]
+    if not isinstance(data, list):
+        print("error: comment_file_not_list", file=sys.stderr)
+        return 1
+    with _make_state(cfg) as state:
+        try:
+            result = import_comments(state, data, cfg=cfg)
+        except CommentError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(
+        f"comments import: imported={result['imported']} "
+        f"duplicates={result['duplicates']} skipped={len(result['skipped'])}"
+    )
+    if result["skipped"]:
+        print("skipped: " + ",".join(result["skipped"]))
+    return 0
+
+
+def cmd_comments_collect(args) -> int:
+    cfg = load_config()
+    if args.dry_run:
+        selectors = ",".join(
+            BROWSER_SELECTORS[key]
+            for key in ("comment_item", "comment_author", "comment_text")
+        )
+        print(f"comments collect dry-run: post_url={args.post_url} selectors={selectors}")
+        print("no browser opened; no changes made")
+        return 0
+    from . import browser as browser_mod
+
+    try:
+        work = browser_mod.attach(cfg.cdp_endpoint)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: comment_browser_failed:{type(exc).__name__}:{exc}", file=sys.stderr)
+        return 1
+    try:
+        page = work.page
+        page.goto(args.post_url, wait_until="domcontentloaded")
+        items = collect_comments(page, args.post_url)
+    finally:
+        work.close()
+    with _make_state(cfg) as state:
+        try:
+            result = import_comments(state, items, cfg=cfg)
+        except CommentError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(
+        f"comments collect: collected={len(items)} imported={result['imported']} "
+        f"duplicates={result['duplicates']} skipped={len(result['skipped'])}"
+    )
+    return 0
+
+
+def cmd_comments_list(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        comments = state.list_comments(args.status)
+    if not comments:
+        print("(no comments)")
+        return 0
+    for comment in comments:
+        text = " ".join(str(comment["text"]).split())[:80]
+        print(
+            f"{comment['comment_id']}\t{comment['status']}\t{comment['topic_class']}\t"
+            f"{comment['post_url']}\t{comment.get('author') or ''}\t{text}"
+        )
+    return 0
+
+
+def cmd_comments_show(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        reply = state.get_comment_reply_detail(args.reply_id)
+    if reply is None:
+        print(f"error: reply_not_found:{args.reply_id}", file=sys.stderr)
+        return 1
+    print(f"reply_id: {reply['reply_id']}")
+    print(f"comment_id: {reply['comment_id']}")
+    print(f"status: {reply['status']}")
+    print(f"digest: {reply['digest']}")
+    print(f"post_url: {reply.get('post_url') or ''}")
+    print(f"note: {reply.get('note') or ''}")
+    print(f"created_at: {reply['created_at']}")
+    print(f"decided_at: {reply.get('decided_at') or ''}")
+    print("--- reply text ---")
+    print(reply["text"])
+    if reply.get("comment_text"):
+        print("--- comment ---")
+        print(reply["comment_text"])
+    return 0
+
+
+def cmd_comments_draft(args) -> int:
+    cfg = load_config()
+    dry_run = bool(args.dry_run)
+    with _make_state(cfg, dry_run=dry_run) as state:
+        ids = [args.comment_id] if args.comment_id else None
+        if dry_run:
+            if ids:
+                selected = [state.get_comment(cid) for cid in ids]
+                if any(comment is None for comment in selected):
+                    missing = next(cid for cid, comment in zip(ids, selected) if comment is None)
+                    print(f"error: comment_not_found:{missing}", file=sys.stderr)
+                    return 1
+                selected = [c for c in selected if c is not None]
+            else:
+                selected = [
+                    comment
+                    for comment in state.list_comments()
+                    if comment.get("status") == "new"
+                    and comment.get("topic_class") != "spam"
+                ]
+            pending = len(state.list_comment_replies(status="pending"))
+            if pending >= cfg.comments.max_pending:
+                print(
+                    f"error: comment_backlog_cap_reached:{pending}/{cfg.comments.max_pending}",
+                    file=sys.stderr,
+                )
+                return 1
+            count = 0
+            for comment in selected:
+                if comment.get("topic_class") == "spam" or comment.get("status") == "skipped":
+                    continue
+                count += 1
+                print(
+                    f"would draft comment={comment['comment_id']} post_url={comment['post_url']} "
+                    f"topic_class={comment['topic_class']}"
+                )
+            print(f"comments draft dry-run: would_draft={count} no changes made")
+            return 0
+        try:
+            results = draft_replies(state, cfg, ids)
+        except (CommentError, LLMError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if not results:
+            print("no_new_comments")
+            return 0
+        for item in results:
+            print(f"drafted {item['reply_id']} comment={item['comment_id']} digest={item['digest']}")
+        return 0
+
+
+def cmd_comments_approve(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        try:
+            reply = approve_reply(state, args.reply_id, args.digest)
+        except CommentError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(f"approved {reply['reply_id']} digest={reply['digest']}")
+    return 0
+
+
+def cmd_comments_reject(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        try:
+            reply = reject_reply(state, args.reply_id, args.note or "")
+        except CommentError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(f"rejected {reply['reply_id']} digest={reply['digest']}")
+    return 0
+
+
+def cmd_comments_post(args) -> int:
+    cfg = load_config()
+    dry_run = bool(args.dry_run)
+    with _make_state(cfg, dry_run=dry_run) as state:
+        try:
+            if dry_run:
+                reply = require_approved_reply(state, args.reply_id)
+                check_comment_caps(state, cfg)
+                print(
+                    f"comments post dry-run {reply['reply_id']}: status={reply['status']} "
+                    f"digest={reply['digest']} chars={len(reply['text'])} "
+                    f"target={reply.get('post_url') or ''}"
+                )
+                print("no changes made")
+                return 0
+            if args.rehearse:
+                reply = state.get_comment_reply_detail(args.reply_id)
+                if reply is None:
+                    raise CommentError("reply_not_found", args.reply_id)
+                approval = reply if reply.get("status") == "approved" else None
+                mode = "rehearse"
+            else:
+                reply = require_approved_reply(state, args.reply_id)
+                approval = reply
+                mode = "post"
+            record = run_comment_post(cfg, state, reply, approval, mode=mode)
+        except CommentError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"error: comment_post_failed:{type(exc).__name__}:{exc}", file=sys.stderr)
+            return 1
+    print(
+        f"comments {mode} {record['reply_id']}: status={record['status']} "
+        f"attempt={record['attempt_id']}"
+    )
+    if record.get("target_url"):
+        print(f"receipt {record['target_url']}")
+    if record.get("error"):
+        print(f"error: {record['error']}", file=sys.stderr)
+    if record["status"] not in ("posted", "rehearsed"):
+        return 1
+    return 0
+
+
+def cmd_comments_verify(args) -> int:
+    cfg = load_config()
+    from . import browser as browser_mod
+
+    with _make_state(cfg) as state:
+        reply = state.get_comment_reply_detail(args.reply_id)
+        if reply is None:
+            print(f"error: reply_not_found:{args.reply_id}", file=sys.stderr)
+            return 1
+        attempt = state.latest_comment_attempt(args.reply_id)
+        if attempt is None:
+            print(f"error: no_comment_attempt:{args.reply_id}", file=sys.stderr)
+            return 1
+        work = None
+        try:
+            if browser_mod.is_loopback_endpoint(cfg.cdp_endpoint):
+                try:
+                    work = browser_mod.attach(cfg.cdp_endpoint)
+                except Exception:  # noqa: BLE001
+                    work = None
+            driver = work.page if work is not None else None
+            outcome = verify_reply(
+                driver,
+                str(reply.get("post_url") or ""),
+                reply,
+                receipts_dir=cfg.receipts_dir / "comments" / args.reply_id,
+            )
+        finally:
+            if work is not None:
+                work.close()
+    print(f"comments verify {outcome.reply_id}: {outcome.status}")
+    if outcome.receipt_path:
+        print(f"receipt {outcome.receipt_path}")
+    return 0 if outcome.status == "verified" else 1
+
+
+def cmd_comments_stats(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        data = comment_stats(state)
+    for key, value in data.items():
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        print(f"{key}: {value}")
+    return 0
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="naver-blog", description="Naver Blog automation kit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -912,6 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     draft_parser.add_argument("--topic", default=None)
     draft_parser.add_argument("--force", action="store_true")
     draft_parser.add_argument("--dry-run", action="store_true")
+    draft_parser.add_argument("--persona", default=None)
     draft_parser.set_defaults(func=cmd_draft)
 
     check_parser = sub.add_parser("check", help="verify a draft")
@@ -968,6 +1348,67 @@ def build_parser() -> argparse.ArgumentParser:
     schedule_print = schedule_sub.add_parser("print")
     schedule_print.add_argument("--format", choices=["launchd", "cron"], default="launchd")
     schedule_print.set_defaults(func=cmd_schedule_print)
+
+    persona_parser = sub.add_parser("persona", help="persona extraction and selection")
+    persona_sub = persona_parser.add_subparsers(dest="persona_command", required=True)
+    persona_extract = persona_sub.add_parser("extract", help="extract a persona profile")
+    persona_extract.add_argument("--name", required=True)
+    persona_extract.add_argument(
+        "--from", dest="from_files", action="extend", nargs="+", required=True
+    )
+    persona_extract.add_argument("--identity-term", action="append", default=[])
+    persona_extract.add_argument("--llm", action="store_true")
+    persona_extract.set_defaults(func=cmd_persona_extract)
+    persona_show = persona_sub.add_parser("show", help="show a persona profile")
+    persona_show.add_argument("name", nargs="?", default=None)
+    persona_show.set_defaults(func=cmd_persona_show)
+    persona_sub.add_parser("list", help="list persona profiles").set_defaults(
+        func=cmd_persona_list
+    )
+    persona_use = persona_sub.add_parser("use", help="set the active persona")
+    persona_use.add_argument("name")
+    persona_use.set_defaults(func=cmd_persona_use)
+
+    comments_parser = sub.add_parser("comments", help="comment triage, replies and posting")
+    comments_sub = comments_parser.add_subparsers(dest="comments_command", required=True)
+    comments_import = comments_sub.add_parser("import", help="import comments from JSON")
+    comments_import.add_argument("file")
+    comments_import.set_defaults(func=cmd_comments_import)
+    comments_collect = comments_sub.add_parser("collect", help="read rendered comments")
+    comments_collect.add_argument("--post-url", required=True)
+    comments_collect.add_argument("--dry-run", action="store_true")
+    comments_collect.set_defaults(func=cmd_comments_collect)
+    comments_list = comments_sub.add_parser("list", help="list imported comments")
+    comments_list.add_argument("--status", default=None)
+    comments_list.set_defaults(func=cmd_comments_list)
+    comments_show = comments_sub.add_parser("show", help="show a reply draft")
+    comments_show.add_argument("reply_id")
+    comments_show.set_defaults(func=cmd_comments_show)
+    comments_draft = comments_sub.add_parser("draft", help="draft replies for new comments")
+    comments_draft.add_argument("--comment-id", default=None)
+    comments_draft.add_argument("--all", action="store_true")
+    comments_draft.add_argument("--dry-run", action="store_true")
+    comments_draft.set_defaults(func=cmd_comments_draft)
+    comments_approve = comments_sub.add_parser("approve", help="approve a reply digest")
+    comments_approve.add_argument("reply_id")
+    comments_approve.add_argument("--digest", required=True)
+    comments_approve.set_defaults(func=cmd_comments_approve)
+    comments_reject = comments_sub.add_parser("reject", help="reject a reply draft")
+    comments_reject.add_argument("reply_id")
+    comments_reject.add_argument("--note", default="")
+    comments_reject.set_defaults(func=cmd_comments_reject)
+    comments_post = comments_sub.add_parser("post", help="post an approved reply")
+    comments_post.add_argument("reply_id")
+    comments_post_group = comments_post.add_mutually_exclusive_group()
+    comments_post_group.add_argument("--dry-run", action="store_true")
+    comments_post_group.add_argument("--rehearse", action="store_true")
+    comments_post.set_defaults(func=cmd_comments_post)
+    comments_verify = comments_sub.add_parser("verify", help="verify a posted reply")
+    comments_verify.add_argument("reply_id")
+    comments_verify.set_defaults(func=cmd_comments_verify)
+    comments_sub.add_parser("stats", help="comment state counts").set_defaults(
+        func=cmd_comments_stats
+    )
     return parser
 
 
@@ -976,6 +1417,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except (CLIError, ConfigError, SourceError, ComposeError) as exc:
+    except (CLIError, ConfigError, SourceError, ComposeError, CommentError, PersonaError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

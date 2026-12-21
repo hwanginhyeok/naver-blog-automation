@@ -42,11 +42,65 @@ def test_migration_creates_schema_and_is_idempotent(tmp_path):
             "outcomes",
             "runs",
         } <= tables
-        assert state.query("PRAGMA user_version")[0]["user_version"] == 1
+        assert state.query("PRAGMA user_version")[0]["user_version"] == 2
         state.migrate()
         state.migrate()
     with State(path) as reopened:
         assert reopened.count("items") == 0
+
+
+V2_TABLES = {
+    "settings",
+    "personas",
+    "comments",
+    "comment_replies",
+    "comment_attempts",
+    "exposure_checks",
+    "growth_metrics",
+    "growth_snapshots",
+    "engagement_candidates",
+    "engagement_actions",
+}
+
+
+def test_fresh_db_is_schema_v2_with_all_tables(tmp_path):
+    with State(tmp_path / "state.db") as state:
+        tables = {
+            row["name"]
+            for row in state.query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        assert V2_TABLES <= tables
+        assert state.query("PRAGMA user_version")[0]["user_version"] == 2
+
+
+def test_migrate_v1_db_keeps_data_and_adds_v2_tables(tmp_path):
+    import sqlite3
+
+    from naver_blog_automation.state import MIGRATION_1
+
+    path = tmp_path / "v1.db"
+    conn = sqlite3.connect(str(path))
+    for statement in MIGRATION_1:
+        conn.execute(statement)
+    conn.execute(
+        "INSERT INTO items (item_id, source_id, url, canonical_url, title, summary, "
+        "published_at, fetched_at, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("i1", "s1", "https://example.go.kr/a", "https://example.go.kr/a", "기존 기사",
+         "", None, "t0", "h1"),
+    )
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+    conn.close()
+    with State(path) as state:
+        assert state.query("PRAGMA user_version")[0]["user_version"] == 2
+        assert state.get_item("i1").title == "기존 기사"
+        tables = {
+            row["name"]
+            for row in state.query("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        assert V2_TABLES <= tables
+        state.set_setting("active_persona", "demo")
+        assert state.get_setting("active_persona") == "demo"
 
 
 def test_insert_item_idempotent(tmp_path):

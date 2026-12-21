@@ -61,6 +61,19 @@ SELECTORS = {
     "login_form": "input[type='password'], form[action*='login']",
     "blog_identity": "[data-blog-id]",
     "panel_close": ".se-help-panel .se-close, .se-side-panel .se-close",
+    # v0.2 comment list / reply form (generic mock-aligned anchors; live Naver unverified)
+    "comment_item": "[data-comment-id]",
+    "comment_list": "[data-comment-id]",
+    "comment_author": "[data-role='comment-author']",
+    "comment_text": "[data-role='comment-text']",
+    "comment_input": "[data-role='comment-input']",
+    "comment_input_paragraph": "[data-role='comment-input'] .se-text-paragraph",
+    "comment_hint": "[data-role='comment-hint']",
+    "comment_submit": "[data-role='comment-submit']",
+    "comment_posted_item": "[data-role='comment-posted']",
+    "comment_posted_text": "[data-role='comment-posted-text']",
+    "comment_error": "[data-role='comment-error']",
+    "comment_login_feedback": "[data-role='comment-login-required']",
 }
 
 

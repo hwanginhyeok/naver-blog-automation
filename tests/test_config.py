@@ -25,6 +25,20 @@ def test_defaults_without_config_file(tmp_path):
     assert cfg.visibility == "private"
     assert cfg.media.width == 1200
     assert cfg.media.height == 630
+    assert cfg.persona.active is None
+    assert cfg.comments.max_per_day == 10
+    assert cfg.comments.min_interval_seconds == 300
+    assert cfg.comments.require_polite is True
+    assert cfg.comments.max_length == 220
+    assert cfg.comments.max_pending == 50
+    assert cfg.comments.delay_ms == 500
+    assert cfg.exposure.top_n == 30
+    assert cfg.exposure.delay_seconds == 2.0
+    assert cfg.growth.default_days == 30
+    assert cfg.engagement.max_actions_per_day == 5
+    assert cfg.engagement.cooldown_days == 14
+    assert cfg.engagement.focus_tags == []
+    assert cfg.persona_dir == home / "persona"
     assert cfg.state_path == home / "state.db"
     assert cfg.sources_path == home / "config" / "sources.yaml"
 
