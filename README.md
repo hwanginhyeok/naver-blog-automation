@@ -16,9 +16,9 @@ A local-first, single-operator kit for a Naver Blog: collect official/press sour
 
 ## 검증 상태 / Verification status (v0.1–v0.2)
 
-v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`)에 대해서만 끝단(조판·되읽기·발행 결과 검증)까지 검증되었으며, 실제 네이버 블로그에서는 검증되지 않았습니다. `browser.py`의 `SELECTORS`는 최선 노력(best-effort) 기준값이라 네이버 화면 구조가 바뀌면 갱신이 필요합니다. 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.1의 실제(live) 발행은 미검증 상태입니다.
+`browser.py`의 `SELECTORS`는 2026-12 SmartEditor ONE 실측 DOM 앵커(`.se-content`, `.se-documentTitle .se-title-text`, `[data-click-area="tpb.publish"]`/`tpb*i.publish`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm` 등)로 갱신했습니다. 편집 중인 글이 있다는 복원 팝업(`.se-popup-alert-confirm`의 "작성 중인 글"/"이어서 작성" 문구)이 보이면 아무것도 누르거나 입력하기 전에 `restore_prompt_present`로 거부하며, 취소(초안 폐기)를 자동으로 누르지 않습니다. 운영자가 전용 Chrome에서 직접 해소하세요. 리허설은 발행 레이어를 열지 않지만 실제 블로그에서는 자동저장 초안이 남을 수 있으니 작성 중인 초안이 있는 계정에서는 `--rehearse`를 반복하지 마세요. v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 실측 DOM 구조로 갱신)에 대해서만 끝단 검증되었고, 실제 네이버 블로그는 테스트·모의로 검증되지 않았습니다(실네이버 미검증, PM 라이브 확인 대기). 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요.
 
-**English:** v0.1 was verified end-to-end only against the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`), NOT against live Naver. The selectors in `browser.py SELECTORS` are best-effort. Run `publish --rehearse` on your own blog before any real publish; live publishing is unverified in v0.1.
+**English:** `browser.py SELECTORS` now uses the real Dec-2026 SmartEditor ONE DOM anchors (`.se-content`, `.se-documentTitle .se-title-text`, top-bar `[data-click-area="tpb.publish"]`, in-layer `[data-click-area="tpb*i.publish"]`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm`). When the restore prompt is visible (`.se-popup-alert-confirm` with "작성 중인 글"/"이어서 작성" text) the kit refuses `restore_prompt_present` before any click or typing and never cancels/discards the draft automatically; resolve it manually in the dedicated Chrome profile. Rehearsing does not open the publish layer or click save, but a real blog may still keep an autosave draft, so do not rehearse repeatedly on an account with an active unsaved draft. v0.1 was verified end-to-end only against the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`, updated to mirror the real DOM), NOT against live Naver; live Naver remains unverified by tests/mocks, PM live check pending. Run `publish --rehearse` on your own blog before any real publish.
 
 ## 빠른 시작
 
@@ -38,7 +38,7 @@ uv run naver-blog publish <post_id>              # 발행(기본 비공개)
 uv run naver-blog verify <post_id>               # 발행 결과 되읽기·영수증
 ```
 
-발행은 승인된 digest에만 허용됩니다. `--rehearse`는 실제 SmartEditor에 전체 글을 조판하고 되읽기 비교 후 `receipts/<post_id>/`에 JSON/PNG 영수증을 남기고 탭을 버리며 저장·발행을 누르지 않습니다. 실제 발행 전에 `--rehearse`를 먼저 실행하세요. 발행·리허설·검증 중 `needs_login`(또는 `naver_login_required`)으로 멈추면 전용 Chrome 프로필의 로그인이 만료된 것이므로 그 창에서 다시 로그인한 뒤 같은 명령을 다시 실행합니다. 키트는 비밀번호를 묻거나 저장하지 않습니다.
+발행은 승인된 digest에만 허용됩니다. `--rehearse`는 실제 SmartEditor에 본문 블록을 조판하고 되읽기 비교 후 `receipts/<post_id>/`에 JSON/PNG 영수증을 남기고 탭을 버리며 발행 레이어·저장·발행을 열거나 누르지 않습니다(실제 블로그에서는 자동저장 초안이 남을 수 있어 작성 중 초안이 있는 계정에서는 반복하지 마세요). 실제 발행은 편집기 되읽기 후 발행 레이어를 열어 태그·공개범위·현재 시각·카테고리를 설정하고 한 번 커밋합니다. 복원 팝업이 보이면 `restore_prompt_present`로 멈추며 자동으로 취소하지 않습니다. 실제 발행 전에 `--rehearse`를 먼저 실행하세요. 발행·리허설·검증 중 `needs_login`(또는 `naver_login_required`)으로 멈추면 전용 Chrome 프로필의 로그인이 만료된 것이므로 그 창에서 다시 로그인한 뒤 같은 명령을 다시 실행합니다. 키트는 비밀번호를 묻거나 저장하지 않습니다.
 
 자세한 설치·전용 Chrome 실행·로그인·`.env` export·명령 흐름은 [docs/quickstart.md](docs/quickstart.md)에 있습니다. 약관·책임·보안 고지는 [docs/security.md](docs/security.md)를 봅니다.
 

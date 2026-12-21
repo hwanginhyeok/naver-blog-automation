@@ -23,9 +23,11 @@
 - 발행 기본 공개 범위는 `private`입니다. 공개 전환은 사용자가 초안의 `visibility`를 `public`으로 승인한 경우에만 일어나며, 편집기의 비공개→공개 확인 팝업을 처리합니다.
 - 승인은 초안 canonical JSON의 SHA-256 digest에 묶입니다. 초안·태그·블록·미디어가 바뀌면 기존 승인은 무효화되고, 발행은 승인 누락·digest 불일치를 이름 있는 이유(`not_approved`, `digest_mismatch`)로 거부합니다.
 - 편집기 되읽기(readback)가 기대 내용과 다르면 `editor_readback_mismatch`로 거부하고 저장·발행 없이 탭을 닫습니다.
-- 발행 버튼을 한 번 누른 뒤의 예외·시간 초과는 `unknown`으로 기록하며 **자동 재시도하지 않습니다**. 파이프라인 단계는 멱등하지만 발행은 글당 한 번만 허용됩니다: 같은 글에 `started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부(`publish_in_progress`, `publish_outcome_unknown`, `already_published`)하고, `publish.lock` 단일 인스턴스 잠금으로 동시 발행을 막습니다(`publish_lock_busy`).
+- 편집기 복원 팝업(`.se-popup-alert-confirm`의 "작성 중인 글"/"이어서 작성" 문구)이 보이면 아무것도 누르거나 입력하기 전에 `restore_prompt_present`로 거부하며, 취소로 다른 초안을 자동 폐기하지 않습니다. 운영자가 전용 Chrome에서 직접 해소합니다.
+- 발행 레이어는 상단 `tpb.publish`로 열고 `#tag-input`이 보일 때만 진행하며, 열리지 않으면 커밋 전에 `publish_layer_not_open`으로 거부합니다. 실제 편집기 기본 공개범위가 공개일 수 있으므로 `label[for="open_private"]`를 눌러 `#open_private` 체크를 확인한 뒤에만 비공개로 커밋합니다.
+- 발행 버튼(`tpb*i.publish`)을 한 번 누른 뒤의 예외·시간 초과는 `unknown`으로 기록하며 **자동 재시도하지 않습니다**. 파이프라인 단계는 멱등하지만 발행은 글당 한 번만 허용됩니다: 같은 글에 `started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부(`publish_in_progress`, `publish_outcome_unknown`, `already_published`)하고, `publish.lock` 단일 인스턴스 잠금으로 동시 발행을 막습니다(`publish_lock_busy`).
 - 발행·리허설은 `--rehearse`를 먼저 실행해 실제 편집기에서 전체 조판과 되읽기를 확인한 뒤 진행하는 것을 권장합니다.
-- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`)에 대해서만 끝단 검증되었고 실제 네이버 블로그에서는 미검증입니다. `browser.py`의 `SELECTORS`는 best-effort이므로 실제 발행 전 자기 블로그에서 `publish --rehearse`로 먼저 확인해야 하며, v0.1의 실제(live) 발행은 미검증 상태입니다.
+- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)에 대해서만 끝단 검증되었고 실제 네이버 블로그는 테스트·모의로 미검증입니다(실네이버 미검증, PM 라이브 확인 대기). `browser.py`의 `SELECTORS`는 2026-12 실측 앵커를 쓰지만 실제 발행 전 자기 블로그에서 `publish --rehearse`로 먼저 확인해야 하며, v0.1의 실제(live) 발행은 미검증 상태입니다.
 
 ## 4. 데이터 처리
 

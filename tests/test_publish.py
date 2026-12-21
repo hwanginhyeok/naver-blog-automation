@@ -233,3 +233,54 @@ def test_compare_readback_sequence_visibility_and_category():
     missing_visibility = dict(expected)
     del missing_visibility["visibility"]
     assert "visibility_mismatch" in compare_readback(expected, missing_visibility)
+
+
+def test_selectors_use_real_editor_anchors_without_stale_ones():
+    from naver_blog_automation.browser import SELECTORS
+
+    assert SELECTORS["title_click"] == ".se-documentTitle .se-title-text"
+    assert SELECTORS["title_text"] == ".se-documentTitle .se-text-paragraph"
+    assert SELECTORS["body_root"] == ".se-content"
+    assert (
+        SELECTORS["body_paragraph"]
+        == ".se-content .se-component.se-text .se-text-paragraph"
+    )
+    assert SELECTORS["publish_open"] == '[data-click-area="tpb.publish"]'
+    assert SELECTORS["publish_commit"] == '[data-click-area="tpb*i.publish"]'
+    assert SELECTORS["publish_layer_probe"] == "#tag-input"
+    assert SELECTORS["tag_input"] == "#tag-input"
+    assert SELECTORS["publish_time_now"] == "#radio_time1"
+    assert SELECTORS["visibility_private_label"] == 'label[for="open_private"]'
+    assert SELECTORS["visibility_public_label"] == 'label[for="open_public"]'
+    assert SELECTORS["visibility_private"] == "#open_private"
+    assert SELECTORS["visibility_public"] == "#open_public"
+    assert SELECTORS["category_button"] == '[data-click-area="tpb*i.category"]'
+    assert SELECTORS["restore_popup"] == ".se-popup-alert-confirm"
+    assert SELECTORS["publish_confirm_button"] == ".se-popup-button-confirm"
+    assert "publish_button" not in SELECTORS
+    joined = " ".join(SELECTORS.values())
+    assert ".se-wysiwyg-area" not in joined
+    assert "data-toolbar" not in joined
+    assert "select[data-role" not in joined
+
+
+def test_compare_content_readback_ignores_layer_and_published_url_patterns():
+    from naver_blog_automation.publish import _is_published_url
+
+    post = _post()
+    expected = expected_readback(post)
+    observed = dict(expected)
+    observed["tags"] = ["다른태그"]
+    observed["visibility"] = "public"
+    observed["category"] = "다른분류"
+    assert compare_readback(expected, observed, include_layer=False) == []
+    problems = compare_readback(expected, observed)
+    assert "tags_mismatch" in problems
+    assert "visibility_mismatch" in problems
+    assert "category_mismatch" in problems
+
+    assert _is_published_url("https://blog.naver.com/demo-blog/100000000001")
+    assert _is_published_url("https://blog.naver.com/demo-blog/PostView.naver?logNo=1")
+    assert _is_published_url("https://blog.naver.com/demo-blog/PostView.naver")
+    assert not _is_published_url("https://blog.naver.com/demo-blog/postwrite")
+    assert not _is_published_url("file:///tmp/mock_editor.html?blog_id=demo-blog")

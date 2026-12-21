@@ -17,6 +17,7 @@ from naver_blog_automation.publish import (
     assert_target,
     compare_readback,
     compose_in_editor,
+    content_readback,
     editor_readback,
     expected_readback,
     login_state,
@@ -130,13 +131,18 @@ def test_compose_and_readback_success(page, tmp_path):
         {"style": "line", "text": "인용 문장", "source": "출처 기관"}
     ]
     assert observed["tables"] == [[["항목", "값"], ["a", "1"]]]
-    assert observed["tags"] == ["정책", "안내"]
-    assert observed["visibility"] == "private"
-    assert observed["category"] == "정책"
-    assert compare_readback(expected_readback(post), observed) == []
+    assert (
+        compare_readback(
+            content_readback(expected_readback(post)),
+            content_readback(observed),
+            include_layer=False,
+        )
+        == []
+    )
     mock = page.evaluate("window.__mock")
     assert mock["saveClicks"] == 0
     assert mock["publishClicks"] == 0
+    assert mock["layerOpens"] == 0
 
 
 def test_readback_mismatch_refuses_and_closes_without_save(page, tmp_path, monkeypatch):
@@ -216,6 +222,8 @@ def test_failure_after_publish_click_marks_unknown_and_does_not_retry(page, tmp_
     assert attempt["status"] == "unknown"
     mock = page.evaluate("window.__mock")
     assert mock["publishClicks"] == 1
+    assert mock["submitClicks"] == 1
+    assert mock["layerOpens"] == 1
     assert mock["saveClicks"] == 0
 
 
@@ -243,10 +251,9 @@ def test_unsupported_block_refused_before_typing(page):
     assert page.locator('span[id^="tag-item-"]').count() == 1
 
 
-def test_tag_clearing_and_quotation_style(page):
+def test_quotation_style_and_source_readback(page):
     post = _post(
         tmp_path=None,
-        tags=["새태그1", "새태그2"],
         blocks=[
             {
                 "type": "quotation",
@@ -259,10 +266,9 @@ def test_tag_clearing_and_quotation_style(page):
     _goto(page)
     compose_in_editor(page, post, delay_ms=10)
     observed = editor_readback(page)
-    assert observed["tags"] == ["새태그1", "새태그2"]
-    assert "#첫글" not in observed["tags"]
-    assert observed["quotations"][0]["style"] == "corner"
-    assert observed["quotations"][0]["source"] == "공식 자료"
+    assert observed["quotations"] == [
+        {"style": "corner", "text": "코너 인용", "source": "공식 자료"}
+    ]
 
 
 def test_private_to_public_confirm_is_handled(page, tmp_path):
@@ -281,10 +287,159 @@ def test_private_to_public_confirm_is_handled(page, tmp_path):
     assert mock["saveClicks"] == 0
 
 
-def test_restore_prompt_cancelled(page):
+def test_restore_prompt_refuses_without_clicking_cancel(page, tmp_path):
     post = _post()
     _goto(page, restore="1")
-    compose_in_editor(page, post, delay_ms=10)
+    state_path = tmp_path / "state.db"
+    with State(state_path) as state:
+        with pytest.raises(PublishError) as exc:
+            publish(page, post, _approval(post), delay_ms=10, state=state)
+        attempt = state.latest_publish_attempt(post["post_id"])
+    assert exc.value.reason == "restore_prompt_present"
+    assert attempt["status"] == "failed"
     mock = page.evaluate("window.__mock")
-    assert mock["restoreCancelClicks"] == 1
-    assert editor_readback(page)["title"] == post["title"]
+    assert mock["restoreCancelClicks"] == 0
+    assert mock["restoreConfirmClicks"] == 0
+    assert mock["publishClicks"] == 0
+    assert mock["submitClicks"] == 0
+    assert mock["layerOpens"] == 0
+    assert mock["insertTextCalls"] == 0
+
+
+def test_publish_layer_must_open_before_commit(page, tmp_path):
+    post = _post()
+    _goto(page, no_publish_layer="1")
+    with State(tmp_path / "state.db") as state:
+        with pytest.raises(PublishError) as exc:
+            publish(page, post, _approval(post), delay_ms=10, state=state)
+        attempt = state.latest_publish_attempt(post["post_id"])
+    assert exc.value.reason == "publish_layer_not_open"
+    assert attempt["status"] == "failed"
+    mock = page.evaluate("window.__mock")
+    assert mock["layerOpens"] == 1
+    assert mock["publishClicks"] == 0
+    assert mock["submitClicks"] == 0
+    assert mock["saveClicks"] == 0
+
+
+def test_publish_visibility_private_checked(page, tmp_path):
+    post = _post(visibility="private")
+    _goto(page)
+    with State(tmp_path / "state.db") as state:
+        record = publish(page, post, _approval(post), delay_ms=10, state=state)
+    assert record.status == "published"
+    assert page.locator("#open_private").is_checked()
+    assert not page.locator("#open_public").is_checked()
+    mock = page.evaluate("window.__mock")
+    assert mock["layerOpens"] == 1
+    assert mock["publishClicks"] == 1
+    assert mock["saveClicks"] == 0
+
+
+def test_publish_clears_prefilled_tags_and_enters_approved(page, tmp_path):
+    post = _post(tags=["새태그1", "새태그2"])
+    _goto(page)
+    with State(tmp_path / "state.db") as state:
+        record = publish(page, post, _approval(post), delay_ms=10, state=state)
+    assert record.status == "published"
+    chips = [
+        text.strip().lstrip("#")
+        for text in page.locator('span[id^="tag-item-"]').all_inner_texts()
+    ]
+    assert chips == ["새태그1", "새태그2"]
+    assert "첫글" not in chips
+
+
+def test_publish_empty_tags_clears_prefilled(page, tmp_path):
+    post = _post(tags=[])
+    _goto(page)
+    with State(tmp_path / "state.db") as state:
+        record = publish(page, post, _approval(post), delay_ms=10, state=state)
+    assert record.status == "published"
+    assert page.locator('span[id^="tag-item-"]').count() == 0
+
+
+def test_publish_empty_category_allowed(page, tmp_path):
+    post = _post(category="")
+    _goto(page)
+    with State(tmp_path / "state.db") as state:
+        record = publish(page, post, _approval(post), delay_ms=10, state=state)
+    assert record.status == "published"
+    category = page.locator('[data-click-area="tpb*i.category"]')
+    assert category.get_attribute("data-category") == "일반"
+    assert page.evaluate("window.__mock")["categorySelects"] == 0
+
+
+def test_rehearse_never_opens_layer_or_saves(page, monkeypatch):
+    monkeypatch.setattr(publish_mod, "_close_page_quietly", lambda tab: None)
+    post = _post()
+    _goto(page)
+    result = rehearse(page, post, delay_ms=10)
+    assert result["ok"] is True
+    assert result["saved"] is False
+    assert result["published"] is False
+    mock = page.evaluate("window.__mock")
+    assert mock["layerOpens"] == 0
+    assert mock["saveClicks"] == 0
+    assert mock["publishClicks"] == 0
+    assert mock["submitClicks"] == 0
+
+
+def test_publish_success_url_waits_for_delayed_marker(page, tmp_path):
+    post = _post()
+    _goto(page, publish_delay_ms="120")
+    with State(tmp_path / "state.db") as state:
+        record = publish(
+            page,
+            post,
+            _approval(post),
+            delay_ms=10,
+            state=state,
+            publish_timeout_ms=1000,
+        )
+    assert record.status == "published"
+    assert record.target_url == "https://blog.naver.com/demo-blog/100000000001"
+    assert page.evaluate("window.__mock")["publishClicks"] == 1
+
+
+def test_publish_detects_redirect_url(page, tmp_path):
+    post = _post()
+    page.route(
+        "https://blog.naver.com/**",
+        lambda route: route.fulfill(status=200, body="<html><body>ok</body></html>"),
+    )
+    _goto(page, redirect_after_publish="1")
+    with State(tmp_path / "state.db") as state:
+        record = publish(
+            page,
+            post,
+            _approval(post),
+            delay_ms=10,
+            state=state,
+            publish_timeout_ms=2000,
+        )
+    assert record.status == "published"
+    assert record.target_url == "https://blog.naver.com/demo-blog/100000000001"
+
+
+def test_timeout_after_commit_marks_unknown_without_retry(page, tmp_path):
+    post = _post()
+    _goto(page, stall_after_publish="1")
+    with State(tmp_path / "state.db") as state:
+        record = publish(
+            page,
+            post,
+            _approval(post),
+            delay_ms=10,
+            state=state,
+            publish_timeout_ms=150,
+        )
+        attempt = state.latest_publish_attempt(post["post_id"])
+    assert record.status == "unknown"
+    assert record.error and "publish_result_timeout" in record.error
+    assert attempt["status"] == "unknown"
+    mock = page.evaluate("window.__mock")
+    assert mock["publishClicks"] == 1
+    assert mock["submitClicks"] == 1
+    assert mock["layerOpens"] == 1
+    assert mock["saveClicks"] == 0

@@ -263,34 +263,66 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    before opening the editor.
 3. **Login check.** If the write screen redirects to login, stop with
    `naver_login_required`; the tool never submits credentials.
-4. **Block-by-block composition, not HTML paste.** SmartEditor sanitizes pasted
-   HTML and images/link cards are only created through its own controls. The
-   publisher types title and text, uses toolbar controls for heading, quotation
-   (style list), divider, images (file input upload and wait), tables (cell by
-   cell). Known typing quirks to code around:
+4. **Restore prompt refusal.** On entering postwrite, a visible
+   `.se-popup-alert-confirm` whose text carries `작성 중인 글` / `이어서 작성` means
+   an unsaved draft can be restored. Refuse `restore_prompt_present` before any
+   click or typing and never auto-click cancel (cancel discards the draft); the
+   operator resolves it manually in the dedicated Chrome profile.
+5. **Block-by-block composition, not HTML paste.** The editor root is
+   `.se-content` inside `.se-body`. The title component is
+   `.se-component.se-documentTitle`; click `.se-title-text`, use
+   `page.keyboard.type(title)`, wait and verify `.se-documentTitle .se-text-paragraph`.
+   Body text is `.se-component.se-text` paragraphs (`.se-text-paragraph`); click
+   the last body paragraph, wait, then use the existing `insertText` quirks.
+   Components use real kind classes (`se-sectionTitle`, `se-quotation` with
+   `se-l-quotation_line|_corner`, `se-image`, `se-table`, `se-horizontalLine`);
+   heading/quotation/image/table/divider paths stay for mock/shape coverage
+   (live demo path is text-only). Known typing quirks to code around:
    - `insertText` followed immediately by Enter can lose the paragraph tail:
      press End, wait `delay_ms` (default 500 ms), then Enter.
    - an in-block newline is dropped by `insertText`: insert line runs, wait,
      then `Shift+Enter` for a soft break in the same paragraph; use Enter only
-     between blocks.
+     between blocks, never after the last block.
    - a block starting with an emoji can truncate: insert the emoji run
      separately, wait, then continue.
-   - a placeholder/hint text in an empty editor is not body content; ignore it.
+   - placeholder text (`.se-placeholder` spans) in an empty editor is not body
+     content; ignore it.
    - close first-run help/side panels through their own controls before typing.
-5. **Editor read-back before publish.** Read the editor DOM and compare title,
-   ordered block sequence and divider presence, paragraphs (whitespace-normalized,
-   zero-width dropped), image count/order, quotation text/source/style and table
-   cells. A sequence difference refuses `sequence_mismatch`; any mismatch closes
-   the tab without saving and refuses `editor_readback_mismatch`.
-6. **Tags.** Naver may pre-fill tags (e.g. `#첫글`); clear the tag input first,
-   enter the approved tags, and read chips back; mismatch refuses.
-7. **Visibility.** Default `private`. If changing a private draft to public,
-   SmartEditor raises a confirm popup; click its confirm control and verify.
-8. **No auto-retry.** Once the publish click happened, a failure/timeout is
-   `unknown`, because a post may exist. Report it; reconcile by hand or verify.
-9. **Rehearse mode.** Composes the whole post in the real editor, performs
-   read-back, screenshots receipts, then discards the tab — never clicks save
-   or publish.
+6. **Editor read-back before publish.** Read the title via
+   `.se-documentTitle .se-text-paragraph`; read body paragraphs from
+   `.se-content .se-component.se-text .se-text-paragraph` (drop empty and
+   placeholder-only paragraphs); build the ordered sequence from
+   `.se-content > .se-component` excluding `.se-documentTitle`, mapping
+   `se-text` (non-empty only), `se-sectionTitle`→heading, `se-quotation`,
+   `se-image`, `se-table`, `se-horizontalLine`→divider. Compare title, sequence,
+   paragraphs (whitespace-normalized, zero-width dropped), headings, image
+   count/order, quotation text/source/style and table cells. A sequence
+   difference refuses `sequence_mismatch`; any mismatch closes the tab without
+   saving and refuses `editor_readback_mismatch`. Tags/visibility/category are
+   set in the publish layer, not composed.
+7. **Publish layer.** After content read-back passes, click top-bar
+   `[data-click-area="tpb.publish"]` and wait for `#tag-input` to be visible; if
+   the layer does not open, refuse `publish_layer_not_open` before any commit.
+   Tags: clear pre-filled tags with Backspace in the focused `#tag-input`, enter
+   approved tags one per Enter, read chips back. Visibility: real editor default
+   may be public, so click `label[for="open_private"]` (or `open_public`) and
+   assert the corresponding `#open_private`/`#open_public` radio is checked.
+   Current time: if `#radio_time1` exists and is unchecked, click its label and
+   assert checked (never schedule). Category: empty leaves the layer's current
+   selection (live demo passes `category: ""`); non-empty selects through
+   `[data-click-area="tpb*i.category"]` or refuses `category_not_found` /
+   `editor_control_missing`. Commit `[data-click-area="tpb*i.publish"]` once;
+   handle a visible confirm popup with `.se-popup-button-confirm`, then wait for
+   the URL to leave `postwrite` and match `PostView`, `logNo=`, or
+   `/<blog>/<digits>`.
+8. **No auto-retry.** Once the publish commit click happened, a failure/timeout
+   is `unknown`, because a post may exist. Report it; reconcile by hand or
+   verify.
+9. **Rehearse mode.** Composes title/body blocks in the real editor, performs
+   content read-back, screenshots receipts, then discards the tab — never opens
+   the publish layer and never clicks save or publish. A real blog may still
+   keep an autosave draft, so do not rehearse repeatedly on an account with an
+   active unsaved draft; the restore prompt gate protects it.
 10. **Once-only publish guard.** Before a publish attempt (not rehearsal),
    check prior attempts for the same `post_id`: `published` refuses
    `already_published`, `unknown` refuses `publish_outcome_unknown`, `started`
@@ -352,12 +384,18 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   verification failures (`held`), approval transitions and digest mismatch,
   compose plan shape and named refusals, notify payload (no body by default),
   state migration and idempotent inserts.
-- **Mock SmartEditor E2E:** `tests/fixtures/mock_editor.html` mimics the quirks
-  above (contenteditable paragraphs, newline drop, leading-emoji truncation,
-  Enter cut guard, soft-break paragraph, quotation style control, image file
-  input, newline/tag chip with pre-filled tag, confirm popup, read-back DOM).
-  Playwright tests cover: successful compose + readback, mismatch refusal,
-  rehearse never saves, failure after publish click → `unknown` and no retry.
+- **Mock SmartEditor E2E:** `tests/fixtures/mock_editor.html` mirrors the
+  Dec-2026 DOM plus the quirks above (`.se-content`, `.se-documentTitle`
+  `.se-title-text`, `.se-component.se-text` paragraphs, `.se-placeholder`,
+  newline drop, leading-emoji truncation, Enter cut guard, soft-break paragraph,
+  quotation style control, image file input, top-bar publish open, publish
+  layer with `#tag-input`/`#radio_time1`/visibility radios/labels/category,
+  in-layer commit, confirm popup, restore prompt `.se-popup-alert-confirm`,
+  read-back DOM). Playwright tests cover: successful compose + readback,
+  mismatch refusal, restore prompt refusal with zero cancel/submit clicks,
+  publish layer must open before commit, visibility private checked, tags
+  cleared, empty category allowed, success URL wait, timeout after commit →
+  `unknown` and no retry, rehearse never opens the layer or saves.
 - **Mock LLM:** a fake OpenAI-compatible server (or injected transport).
 - **CI:** ruff + pytest; Playwright Chromium installed; zero secrets; no live
   network calls.
@@ -365,9 +403,10 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   `--rehearse` first; a single private test post then delete; never a public
   post.
 - **Verification status (v0.1):** the kit is verified end-to-end only against
-  the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`), not
-  against live Naver. `browser.py SELECTORS` are best-effort and may need
-  updating when Naver's markup changes. Run `publish --rehearse` on your own
+  the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`,
+  updated to mirror the Dec-2026 DOM), not against live Naver. `browser.py
+  SELECTORS` use the real Dec-2026 anchors, but live Naver remains unverified
+  by tests/mocks; PM live check pending. Run `publish --rehearse` on your own
   blog before any real publish; live publishing is unverified in v0.1.
 
 ## 10. Repository layout

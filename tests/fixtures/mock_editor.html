@@ -7,24 +7,26 @@
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: #fff; color: #111; }
     .se-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
     .se-toolbar button { padding: 4px 8px; }
-    .se-documentTitle { border: 1px solid #ccc; padding: 8px; margin-bottom: 8px; min-height: 32px; }
-    .se-wysiwyg-area { border: 1px solid #ccc; padding: 8px; min-height: 200px; }
-    .se-text-paragraph { min-height: 22px; }
-    .se-placeholder { color: #888; font-size: 14px; pointer-events: none; }
-    .se-sectionTitle { font-size: 1.3em; font-weight: 700; min-height: 28px; margin: 8px 0; }
+    .se-content { border: 1px solid #ccc; padding: 8px; min-height: 200px; }
     .se-component { margin: 8px 0; }
+    .se-component.se-documentTitle { border-bottom: 1px solid #ddd; padding-bottom: 8px; }
+    .se-title-text { min-height: 32px; }
+    .se-text-paragraph { min-height: 22px; margin: 0; }
+    .se-placeholder { color: #888; font-size: 14px; pointer-events: none; }
+    .se-component.se-sectionTitle { font-size: 1.3em; font-weight: 700; min-height: 28px; }
     .se-component.se-quotation { border-left: 3px solid #333; padding-left: 10px; }
-    .se-component.se-quotation[data-style="corner"] { border-left: none; border: 1px solid #333; border-radius: 8px; padding: 8px; }
+    .se-component.se-l-quotation_corner { border-left: none; border: 1px solid #333; border-radius: 8px; padding: 8px; }
     .se-quotation-text { min-height: 22px; }
     .se-quotation-source { display: block; margin-top: 4px; }
     .se-component.se-table table { border-collapse: collapse; }
     .se-component.se-table td { border: 1px solid #aaa; min-width: 60px; min-height: 20px; padding: 2px 4px; }
     .se-component.se-image img { max-width: 240px; display: block; }
-    .se-divider hr { border: none; border-top: 1px solid #999; margin: 12px 0; }
-    .se-tag-area { margin-top: 12px; border: 1px solid #ccc; padding: 6px; }
+    .se-component.se-horizontalLine hr { border: none; border-top: 1px solid #999; margin: 12px 0; }
+    .se-publish-layer { border: 1px solid #333; padding: 10px; margin-top: 12px; }
+    .se-tag-area { border: 1px solid #ccc; padding: 6px; }
     .se-tag { display: inline-block; margin-right: 6px; padding: 2px 6px; background: #eef; border-radius: 10px; }
-    .se-controls { margin-top: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    .se-popup-alert-confirm, .se-popup-restore { border: 2px solid #333; padding: 10px; margin: 10px 0; background: #fffbe0; }
+    .se-time-options, .se-visibility-options, .se-category-options { margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .se-popup-alert-confirm { border: 2px solid #333; padding: 10px; margin: 10px 0; background: #fffbe0; }
     [hidden] { display: none !important; }
     #published-result { margin-top: 8px; color: #064; }
     #publish-error { margin-top: 8px; color: #a00; }
@@ -35,17 +37,15 @@
   <div id="login-host"></div>
   <div class="se-help-panel" hidden><button class="se-close" type="button">닫기</button>도움말</div>
 
-  <div class="se-documentTitle">
-    <div class="se-text-paragraph" contenteditable="true" data-role="title"></div>
-  </div>
-
   <div class="se-toolbar">
-    <button type="button" data-toolbar="heading">소제목</button>
-    <button type="button" data-toolbar="quotation">인용</button>
-    <button type="button" data-toolbar="image">사진</button>
-    <button type="button" data-toolbar="table">표</button>
-    <button type="button" data-toolbar="divider">구분선</button>
-    <button type="button" data-role="save-draft">임시저장</button>
+    <button type="button" data-click-area="tpb.publish">발행</button>
+    <button type="button" data-click-area="tpb.save">임시저장</button>
+    <button type="button" data-click-area="tpb.schedule">예약</button>
+    <button type="button" data-mock-control="heading">소제목</button>
+    <button type="button" data-mock-control="quotation">인용</button>
+    <button type="button" data-mock-control="image">사진</button>
+    <button type="button" data-mock-control="table">표</button>
+    <button type="button" data-mock-control="divider">구분선</button>
   </div>
   <div class="se-quotation-style-list" hidden>
     <button type="button" data-style="line">인용 줄</button>
@@ -54,44 +54,60 @@
   <div class="se-table-size-list" hidden></div>
   <input type="file" data-role="image-upload" accept="image/*" hidden>
 
-  <div class="se-wysiwyg-area">
-    <div class="se-component se-text">
-      <div class="se-text-paragraph" contenteditable="true"></div>
+  <div class="se-body">
+    <div class="se-content">
+      <div class="se-component se-documentTitle se-l-default">
+        <div class="se-title-text">
+          <p class="se-text-paragraph" contenteditable="true"></p>
+        </div>
+      </div>
+      <div class="se-component se-text se-l-default">
+        <p class="se-text-paragraph" contenteditable="true"><span class="se-placeholder">내용을 입력하세요</span></p>
+      </div>
     </div>
-    <div class="se-placeholder">내용을 입력하세요</div>
   </div>
 
-  <div class="se-tag-area">
-    <span id="tag-item-0" class="se-tag">#첫글</span>
-    <input data-role="tag-input" class="se-tag-input" type="text" placeholder="태그 입력">
-  </div>
-
-  <div class="se-controls">
-    <label>카테고리
-      <select data-role="category">
-        <option value="정책">정책</option>
-        <option value="경제">경제</option>
-        <option value="IT">IT</option>
-        <option value="생활">생활</option>
-        <option value="일반">일반</option>
-      </select>
-    </label>
-    <label>공개범위
-      <select data-role="visibility">
-        <option value="private">비공개</option>
-        <option value="public">공개</option>
-      </select>
-    </label>
+  <div class="se-publish-layer" hidden>
+    <div class="se-tag-area">
+      <span id="tag-item-0" class="se-tag">#첫글</span>
+      <input id="tag-input" type="text" placeholder="태그 입력">
+    </div>
+    <div class="se-time-options">
+      <input type="radio" name="publish_time" id="radio_time1" checked>
+      <label for="radio_time1">현재 시각</label>
+    </div>
+    <div class="se-visibility-options">
+      <input type="radio" name="open" id="open_public" checked>
+      <label for="open_public">전체 공개</label>
+      <input type="radio" name="open" id="open_neighbor">
+      <label for="open_neighbor">이웃 공개</label>
+      <input type="radio" name="open" id="open_both_neighbor">
+      <label for="open_both_neighbor">서로이웃 공개</label>
+      <input type="radio" name="open" id="open_private">
+      <label for="open_private">비공개</label>
+    </div>
+    <div class="se-category-options">
+      <button type="button" data-click-area="tpb*i.category" data-category="일반">카테고리: 일반</button>
+      <div class="se-category-list" hidden>
+        <button type="button" data-category="정책">정책</button>
+        <button type="button" data-category="경제">경제</button>
+        <button type="button" data-category="IT">IT</button>
+        <button type="button" data-category="생활">생활</button>
+        <button type="button" data-category="일반">일반</button>
+      </div>
+    </div>
     <button type="button" data-click-area="tpb*i.publish">발행</button>
   </div>
 
-  <div class="se-popup-alert-confirm" hidden>
+  <div class="se-popup-alert-confirm" id="publish-confirm-popup" hidden>
     <p>비공개 글을 공개로 전환합니다 (confirmPublishPrivateToOpen). 계속할까요?</p>
     <button type="button" class="se-popup-button-confirm">확인</button>
   </div>
-  <div class="se-popup-restore" hidden>
-    <p>임시저장한 내용을 불러올까요?</p>
+  <div class="se-popup-alert-confirm" id="restore-popup" hidden>
+    <p>작성 중인 글이 있습니다</p>
+    <p>이어서 작성하시겠습니까?</p>
     <button type="button" class="se-popup-button-cancel">취소</button>
+    <button type="button" class="se-popup-button-confirm">확인</button>
   </div>
 
   <div id="publish-error" data-publish-error="" hidden></div>
@@ -106,29 +122,48 @@
 
     var mock = {
       saveClicks: 0,
+      scheduleClicks: 0,
       publishClicks: 0,
+      submitClicks: 0,
       confirmClicks: 0,
+      layerOpens: 0,
       restoreCancelClicks: 0,
+      restoreConfirmClicks: 0,
+      categorySelects: 0,
       insertTextCalls: 0
     };
     window.__mock = mock;
     function syncMock() {
       document.body.dataset.saveClicks = String(mock.saveClicks);
       document.body.dataset.publishClicks = String(mock.publishClicks);
+      document.body.dataset.submitClicks = String(mock.submitClicks);
       document.body.dataset.confirmClicks = String(mock.confirmClicks);
+      document.body.dataset.layerOpens = String(mock.layerOpens);
     }
     syncMock();
 
-    var wy = document.querySelector(".se-wysiwyg-area");
-    var placeholder = document.querySelector(".se-placeholder");
+    var content = document.querySelector(".se-content");
     var quoteList = document.querySelector(".se-quotation-style-list");
     var tableList = document.querySelector(".se-table-size-list");
-    var tagInput = document.querySelector('[data-role="tag-input"]');
+    var tagInput = document.querySelector("#tag-input");
     var nextTagId = 1;
 
+    function textWithoutPlaceholder(el) {
+      var clone = el.cloneNode(true);
+      clone.querySelectorAll(".se-placeholder").forEach(function (node) { node.remove(); });
+      clone.querySelectorAll("br").forEach(function (br) { br.replaceWith("\n"); });
+      return clone.textContent || "";
+    }
+
     function updatePlaceholder() {
-      var text = wy.innerText.replace(/\s+/g, "");
-      placeholder.hidden = text.length > 0;
+      var text = "";
+      content.querySelectorAll(".se-component.se-text .se-text-paragraph").forEach(function (para) {
+        text += textWithoutPlaceholder(para).replace(/\s+/g, "");
+      });
+      var hasText = text.length > 0;
+      content.querySelectorAll(".se-placeholder").forEach(function (node) {
+        node.hidden = hasText;
+      });
     }
 
     function focusEnd(el) {
@@ -180,13 +215,6 @@
       last.nodeValue = chars.join("");
     }
 
-    function lastEditableOnPage() {
-      if (document.activeElement && document.activeElement.isContentEditable) {
-        return document.activeElement;
-      }
-      return null;
-    }
-
     // insertText quirks: \n dropped, leading emoji truncates, immediate Enter cuts tail.
     document.addEventListener("beforeinput", function (event) {
       var target = event.target;
@@ -205,10 +233,24 @@
       target._pendingInsert = true;
     });
 
+    // Clicking the title module or any paragraph focuses it at the end.
+    document.addEventListener("click", function (event) {
+      var target = event.target;
+      if (!target || !target.closest) { return; }
+      var titleBox = target.closest(".se-documentTitle .se-title-text");
+      if (titleBox) {
+        var titlePara = titleBox.closest(".se-documentTitle").querySelector(".se-text-paragraph");
+        if (titlePara) { focusEnd(titlePara); }
+        return;
+      }
+      var editable = target.closest(".se-text-paragraph, .se-quotation-text, .se-table-cell");
+      if (editable && editable.isContentEditable) { focusEnd(editable); }
+    });
+
     function newTextComponent() {
       var comp = document.createElement("div");
-      comp.className = "se-component se-text";
-      var para = document.createElement("div");
+      comp.className = "se-component se-text se-l-default";
+      var para = document.createElement("p");
       para.className = "se-text-paragraph";
       para.contentEditable = "true";
       comp.appendChild(para);
@@ -217,19 +259,19 @@
 
     function appendTrailingText() {
       var comp = newTextComponent();
-      wy.appendChild(comp);
+      content.appendChild(comp);
       var para = comp.querySelector(".se-text-paragraph");
       focusEnd(para);
       return para;
     }
 
     function takeTrailingEmpty() {
-      var comps = wy.querySelectorAll(":scope > .se-component");
+      var comps = content.querySelectorAll(":scope > .se-component");
       if (!comps.length) { return null; }
       var last = comps[comps.length - 1];
       if (!last.classList.contains("se-text")) { return null; }
       var para = last.querySelector(".se-text-paragraph");
-      if (!para || para.innerText.replace(/\s+/g, "").length !== 0) { return null; }
+      if (!para || textWithoutPlaceholder(para).replace(/\s+/g, "").length !== 0) { return null; }
       last.remove();
       return para;
     }
@@ -244,8 +286,8 @@
     }
 
     function handleEnter(target) {
-      if (target.classList.contains("se-text-paragraph") && target.closest(".se-documentTitle")) {
-        var first = wy.querySelector(".se-text-paragraph");
+      if (target.closest(".se-documentTitle")) {
+        var first = content.querySelector(".se-component.se-text .se-text-paragraph");
         if (first) { focusEnd(first); }
         return;
       }
@@ -256,10 +298,10 @@
         return;
       }
       var newComp = newTextComponent();
-      if (comp && comp.parentNode === wy) {
-        wy.insertBefore(newComp, comp.nextSibling);
+      if (comp && comp.parentNode === content) {
+        content.insertBefore(newComp, comp.nextSibling);
       } else {
-        wy.appendChild(newComp);
+        content.appendChild(newComp);
       }
       focusEnd(newComp.querySelector(".se-text-paragraph"));
     }
@@ -290,6 +332,7 @@
           target.appendChild(document.createElement("br"));
         }
         target._pendingInsert = false;
+        updatePlaceholder();
         return;
       }
       if (event.key === "Enter") {
@@ -304,20 +347,21 @@
     });
 
     // Toolbar: heading
-    document.querySelector('[data-toolbar="heading"]').addEventListener("click", function () {
+    document.querySelector('[data-mock-control="heading"]').addEventListener("click", function () {
       takeTrailingEmpty();
       var comp = document.createElement("div");
-      comp.className = "se-component se-heading";
-      var title = document.createElement("div");
-      title.className = "se-sectionTitle";
-      title.contentEditable = "true";
-      comp.appendChild(title);
-      wy.appendChild(comp);
-      focusEnd(title);
+      comp.className = "se-component se-sectionTitle se-l-default";
+      var para = document.createElement("p");
+      para.className = "se-text-paragraph";
+      para.contentEditable = "true";
+      comp.appendChild(para);
+      content.appendChild(comp);
+      focusEnd(para);
+      updatePlaceholder();
     });
 
     // Toolbar: quotation
-    document.querySelector('[data-toolbar="quotation"]').addEventListener("click", function () {
+    document.querySelector('[data-mock-control="quotation"]').addEventListener("click", function () {
       tableList.hidden = true;
       quoteList.hidden = !quoteList.hidden;
     });
@@ -327,11 +371,12 @@
       if (!button) { return; }
       quoteList.hidden = true;
       takeTrailingEmpty();
+      var style = button.dataset.style;
       var comp = document.createElement("div");
-      comp.className = "se-component se-quotation";
-      comp.dataset.style = button.dataset.style;
-      var text = document.createElement("div");
-      text.className = "se-quotation-text";
+      comp.className = "se-component se-quotation se-l-quotation_" + style;
+      comp.dataset.style = style;
+      var text = document.createElement("p");
+      text.className = "se-text-paragraph se-quotation-text";
       text.contentEditable = "true";
       var source = document.createElement("input");
       source.className = "se-quotation-source";
@@ -339,8 +384,9 @@
       source.placeholder = "출처";
       comp.appendChild(text);
       comp.appendChild(source);
-      wy.appendChild(comp);
+      content.appendChild(comp);
       focusEnd(text);
+      updatePlaceholder();
     });
 
     // Toolbar: image
@@ -350,20 +396,20 @@
       if (!file) { return; }
       takeTrailingEmpty();
       var comp = document.createElement("div");
-      comp.className = "se-component se-image";
+      comp.className = "se-component se-image se-l-default";
       comp.dataset.source = file.name;
       var img = document.createElement("img");
       img.alt = file.name;
       img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
       comp.appendChild(img);
-      wy.appendChild(comp);
+      content.appendChild(comp);
       imageInput.value = "";
       appendTrailingText();
       updatePlaceholder();
     });
 
     // Toolbar: table
-    var tableButton = document.querySelector('[data-toolbar="table"]');
+    var tableButton = document.querySelector('[data-mock-control="table"]');
     (function buildTableSizes() {
       for (var r = 1; r <= 5; r += 1) {
         for (var c = 1; c <= 5; c += 1) {
@@ -388,7 +434,7 @@
       var cols = parseInt(button.dataset.cols, 10);
       takeTrailingEmpty();
       var comp = document.createElement("div");
-      comp.className = "se-component se-table";
+      comp.className = "se-component se-table se-l-default";
       var table = document.createElement("table");
       table.className = "se-table";
       var tbody = document.createElement("tbody");
@@ -404,18 +450,18 @@
       }
       table.appendChild(tbody);
       comp.appendChild(table);
-      wy.appendChild(comp);
+      content.appendChild(comp);
       appendTrailingText();
       updatePlaceholder();
     });
 
     // Toolbar: divider
-    document.querySelector('[data-toolbar="divider"]').addEventListener("click", function () {
+    document.querySelector('[data-mock-control="divider"]').addEventListener("click", function () {
       takeTrailingEmpty();
       var comp = document.createElement("div");
-      comp.className = "se-component se-divider";
+      comp.className = "se-component se-horizontalLine se-l-default";
       comp.innerHTML = "<hr>";
-      wy.appendChild(comp);
+      content.appendChild(comp);
       appendTrailingText();
       updatePlaceholder();
     });
@@ -423,9 +469,9 @@
     // Tags: clear by Backspace when empty, Enter adds a chip.
     tagInput.addEventListener("keydown", function (event) {
       if (event.key === "Backspace" && tagInput.value === "") {
-        var chips = document.querySelectorAll('span[id^="tag-item-"]');
-        if (chips.length) {
-          chips[chips.length - 1].remove();
+        var allChips = document.querySelectorAll('span[id^="tag-item-"]');
+        if (allChips.length) {
+          allChips[allChips.length - 1].remove();
           event.preventDefault();
         }
         return;
@@ -444,34 +490,66 @@
       }
     });
 
-    // Visibility / category / publish popup
-    var visibility = document.querySelector('[data-role="visibility"]');
-    var confirmPopup = document.querySelector(".se-popup-alert-confirm");
-    var confirmButton = confirmPopup.querySelector(".se-popup-button-confirm");
-    var lastVisibility = visibility.value;
-    visibility.addEventListener("change", function () {
-      if (visibility.value === "public" && lastVisibility !== "public") {
-        confirmPopup.hidden = false;
-      }
-      lastVisibility = visibility.value;
-    });
-    confirmButton.addEventListener("click", function () {
-      mock.confirmClicks += 1;
+    // Top bar publish open and save/schedule controls
+    var layer = document.querySelector(".se-publish-layer");
+    var openButton = document.querySelector('[data-click-area="tpb.publish"]');
+    openButton.addEventListener("click", function () {
+      mock.layerOpens += 1;
       syncMock();
-      confirmPopup.hidden = true;
+      if (params.get("no_publish_layer") === "1") { return; }
+      layer.hidden = false;
     });
 
-    var saveButton = document.querySelector('[data-role="save-draft"]');
-    saveButton.addEventListener("click", function () {
+    document.querySelector('[data-click-area="tpb.save"]').addEventListener("click", function () {
       mock.saveClicks += 1;
       syncMock();
     });
+    document.querySelector('[data-click-area="tpb.schedule"]').addEventListener("click", function () {
+      mock.scheduleClicks += 1;
+      syncMock();
+    });
+
+    // Category panel
+    var categoryButton = document.querySelector('[data-click-area="tpb*i.category"]');
+    var categoryList = document.querySelector(".se-category-list");
+    categoryButton.addEventListener("click", function () {
+      categoryList.hidden = !categoryList.hidden;
+    });
+    categoryList.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-category]");
+      if (!button) { return; }
+      categoryList.hidden = true;
+      categoryButton.dataset.category = button.dataset.category;
+      categoryButton.textContent = "카테고리: " + button.dataset.category;
+      mock.categorySelects += 1;
+    });
+
+    // Publish confirm popup
+    var publishConfirmPopup = document.getElementById("publish-confirm-popup");
+    var publishConfirmButton = publishConfirmPopup.querySelector(".se-popup-button-confirm");
+    var publicConfirmAccepted = false;
+    var pendingPublish = false;
 
     var published = document.getElementById("published-result");
     var publishError = document.getElementById("publish-error");
+
+    function completePublish() {
+      var url = "https://blog.naver.com/" + blogId + "/100000000001";
+      var finish = function () {
+        published.dataset.publishedUrl = url;
+        published.textContent = url;
+        if (params.get("redirect_after_publish") === "1") {
+          window.location.href = url;
+        }
+      };
+      var delay = parseInt(params.get("publish_delay_ms") || "0", 10);
+      if (delay > 0) { setTimeout(finish, delay); } else { finish(); }
+    }
+
     var publishButton = document.querySelector('[data-click-area="tpb*i.publish"]');
     publishButton.addEventListener("click", function () {
       mock.publishClicks += 1;
+      mock.submitClicks += 1;
       syncMock();
       if (params.get("fail_after_publish") === "1") {
         publishError.hidden = false;
@@ -479,20 +557,36 @@
         publishError.textContent = "simulated failure after publish click";
         return;
       }
-      if (visibility.value === "public" && !confirmPopup.hidden) {
-        confirmPopup.hidden = false;
+      if (params.get("stall_after_publish") === "1") { return; }
+      var publicRadio = document.getElementById("open_public");
+      if (publicRadio && publicRadio.checked && !publicConfirmAccepted) {
+        publishConfirmPopup.hidden = false;
+        pendingPublish = true;
         return;
       }
-      var url = "https://blog.naver.com/" + blogId + "/100000000001";
-      published.dataset.publishedUrl = url;
-      published.textContent = url;
+      completePublish();
+    });
+    publishConfirmButton.addEventListener("click", function () {
+      mock.confirmClicks += 1;
+      syncMock();
+      publishConfirmPopup.hidden = true;
+      publicConfirmAccepted = true;
+      if (pendingPublish) {
+        pendingPublish = false;
+        completePublish();
+      }
     });
 
-    // Restore prompt: cancel discards the temporary draft.
-    var restorePopup = document.querySelector(".se-popup-restore");
+    // Restore prompt: operator resolves it manually; kit must never click cancel.
+    var restorePopup = document.getElementById("restore-popup");
     var restoreCancel = restorePopup.querySelector(".se-popup-button-cancel");
+    var restoreConfirm = restorePopup.querySelector(".se-popup-button-confirm");
     restoreCancel.addEventListener("click", function () {
       mock.restoreCancelClicks += 1;
+      restorePopup.hidden = true;
+    });
+    restoreConfirm.addEventListener("click", function () {
+      mock.restoreConfirmClicks += 1;
       restorePopup.hidden = true;
     });
     if (params.get("restore") === "1") {
