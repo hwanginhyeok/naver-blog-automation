@@ -117,6 +117,7 @@ MIGRATION_2 = [
     )""",
     """CREATE TABLE IF NOT EXISTS comment_replies (
         reply_id TEXT PRIMARY KEY,
+        post_url TEXT NOT NULL,
         comment_id TEXT NOT NULL,
         digest TEXT NOT NULL,
         text TEXT NOT NULL,
@@ -128,8 +129,11 @@ MIGRATION_2 = [
     """CREATE TABLE IF NOT EXISTS comment_attempts (
         attempt_id TEXT PRIMARY KEY,
         reply_id TEXT NOT NULL,
+        post_url TEXT NOT NULL,
+        comment_id TEXT NOT NULL,
         digest TEXT NOT NULL,
         status TEXT NOT NULL,
+        posted_comment_id TEXT,
         target_url TEXT,
         error TEXT,
         started_at TEXT NOT NULL,
@@ -762,10 +766,11 @@ class State:
     ) -> bool:
         with self.transaction():
             cursor = self._conn.execute(
-                """INSERT OR IGNORE INTO comments
+                """INSERT INTO comments
                    (comment_id, post_url, post_id, author, text, topic_class, status,
                     discovered_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(post_url, comment_id) DO NOTHING""",
                 (
                     comment_id,
                     post_url,
@@ -790,17 +795,12 @@ class State:
             (status,),
         )
 
-    def set_comment_status(self, comment_id: str, status: str, post_url: str | None = None) -> None:
+    def set_comment_status(self, comment_id: str, status: str, post_url: str) -> None:
         with self.transaction():
-            if post_url is None:
-                self._conn.execute(
-                    "UPDATE comments SET status = ? WHERE comment_id = ?", (status, comment_id)
-                )
-            else:
-                self._conn.execute(
-                    "UPDATE comments SET status = ? WHERE comment_id = ? AND post_url = ?",
-                    (status, comment_id, post_url),
-                )
+            self._conn.execute(
+                "UPDATE comments SET status = ? WHERE comment_id = ? AND post_url = ?",
+                (status, comment_id, post_url),
+            )
 
     # comment replies
 
@@ -812,18 +812,30 @@ class State:
         text: str,
         status: str = "pending",
         created_at: str | None = None,
+        *,
+        post_url: str = "",
     ) -> None:
         with self.transaction():
             self._conn.execute(
                 """INSERT INTO comment_replies
-                   (reply_id, comment_id, digest, text, status, note, created_at, decided_at)
-                   VALUES (?, ?, ?, ?, ?, '', ?, NULL)
+                   (reply_id, post_url, comment_id, digest, text, status, note, created_at,
+                    decided_at)
+                   VALUES (?, ?, ?, ?, ?, ?, '', ?, NULL)
                    ON CONFLICT(reply_id) DO UPDATE SET
+                     post_url = excluded.post_url,
                      comment_id = excluded.comment_id,
                      digest = excluded.digest,
                      text = excluded.text,
                      status = excluded.status""",
-                (reply_id, comment_id, digest, text, status, created_at or utc_now_iso()),
+                (
+                    reply_id,
+                    post_url,
+                    comment_id,
+                    digest,
+                    text,
+                    status,
+                    created_at or utc_now_iso(),
+                ),
             )
 
     def get_comment_reply(self, reply_id: str) -> dict | None:
@@ -834,11 +846,12 @@ class State:
 
     def get_comment_reply_detail(self, reply_id: str) -> dict | None:
         row = self._conn.execute(
-            """SELECT r.*, c.post_url AS post_url, c.post_id AS post_id,
+            """SELECT r.*, c.post_id AS post_id,
                       c.author AS comment_author, c.text AS comment_text,
                       c.topic_class AS topic_class
                FROM comment_replies r
-               LEFT JOIN comments c ON c.comment_id = r.comment_id
+               LEFT JOIN comments c
+                 ON c.comment_id = r.comment_id AND c.post_url = r.post_url
                WHERE r.reply_id = ?""",
             (reply_id,),
         ).fetchone()
@@ -876,18 +889,22 @@ class State:
         digest: str,
         *,
         status: str = "started",
+        post_url: str | None = None,
+        comment_id: str | None = None,
         target_url: str | None = None,
         started_at: str | None = None,
     ) -> None:
         with self.transaction():
             self._conn.execute(
                 """INSERT INTO comment_attempts
-                   (attempt_id, reply_id, digest, status, target_url, error, started_at,
-                    finished_at)
-                   VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)""",
+                   (attempt_id, reply_id, post_url, comment_id, digest, status,
+                    posted_comment_id, target_url, error, started_at, finished_at)
+                   VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)""",
                 (
                     attempt_id,
                     reply_id,
+                    post_url or "",
+                    comment_id or "",
                     digest,
                     status,
                     target_url,
@@ -902,14 +919,23 @@ class State:
         target_url: str | None = None,
         error: str | None = None,
         finished_at: str | None = None,
+        posted_comment_id: str | None = None,
     ) -> None:
         with self.transaction():
             self._conn.execute(
                 """UPDATE comment_attempts
                    SET status = ?, target_url = COALESCE(?, target_url),
-                       error = COALESCE(?, error), finished_at = ?
+                       error = COALESCE(?, error), finished_at = ?,
+                       posted_comment_id = COALESCE(?, posted_comment_id)
                    WHERE attempt_id = ?""",
-                (status, target_url, error, finished_at or utc_now_iso(), attempt_id),
+                (
+                    status,
+                    target_url,
+                    error,
+                    finished_at or utc_now_iso(),
+                    posted_comment_id,
+                    attempt_id,
+                ),
             )
 
     def get_comment_attempt(self, attempt_id: str) -> dict | None:
@@ -923,6 +949,13 @@ class State:
             "SELECT * FROM comment_attempts WHERE reply_id = ? "
             "ORDER BY started_at, attempt_id",
             (reply_id,),
+        )
+
+    def comment_attempts_for_comment(self, post_url: str, comment_id: str) -> list[dict]:
+        return self.query(
+            "SELECT * FROM comment_attempts WHERE post_url = ? AND comment_id = ? "
+            "ORDER BY started_at, attempt_id",
+            (post_url, comment_id),
         )
 
     def latest_comment_attempt(self, reply_id: str) -> dict | None:

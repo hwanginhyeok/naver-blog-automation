@@ -1,4 +1,4 @@
-# ruff: noqa: BLE001, S110, S112
+# ruff: noqa: BLE001, S110
 from __future__ import annotations
 
 import hashlib
@@ -371,12 +371,13 @@ def queue_reply(state: State, comment_id: str, text: str, *, post_url: str | Non
     if comment is None:
         raise CommentError("comment_not_found", comment_id)
     url = str(comment["post_url"])
+    _refuse_prior_attempts(state, url, comment_id)
     digest = comment_reply_digest(comment_id, url, text)
     reply_id = f"rep-{digest[:12]}"
     existing = state.get_comment_reply(reply_id)
     if existing is not None:
         return existing
-    state.create_comment_reply(reply_id, comment_id, digest, text, "pending")
+    state.create_comment_reply(reply_id, comment_id, digest, text, "pending", post_url=url)
     row = state.get_comment_reply(reply_id)
     assert row is not None
     return row
@@ -395,27 +396,38 @@ def draft_replies(
     cc = _comments_cfg(cfg)
     selected: list[dict] = []
     if ids:
+        all_comments = state.list_comments()
         for comment_id in ids:
-            comment = state.get_comment(comment_id)
-            if comment is None:
+            matches = [item for item in all_comments if item["comment_id"] == comment_id]
+            if not matches:
                 raise CommentError("comment_not_found", comment_id)
-            if comment.get("topic_class") == "spam" or comment.get("status") == "skipped":
-                continue
-            selected.append(comment)
+            for comment in matches:
+                if comment.get("topic_class") == "spam" or comment.get("status") == "skipped":
+                    continue
+                selected.append(comment)
     else:
         selected = [
             comment
             for comment in state.list_comments()
-            if comment.get("status") == "new" and comment.get("topic_class") != "spam"
+            if comment.get("status") == "new"
+            and comment.get("topic_class") != "spam"
+            and _blocking_attempt(
+                state, str(comment["post_url"]), str(comment["comment_id"])
+            )
+            is None
         ]
     active = persona if persona is not None else get_active_persona(state, cfg)
     pending = len(state.list_comment_replies(status="pending"))
     results: list[dict] = []
     for comment in selected:
-        if pending >= cc.max_pending:
-            raise CommentError("comment_backlog_cap_reached", f"{pending}/{cc.max_pending}")
         comment_id = str(comment["comment_id"])
         post_url = str(comment["post_url"])
+        if _blocking_attempt(state, post_url, comment_id) is not None:
+            if ids:
+                _refuse_prior_attempts(state, post_url, comment_id)
+            continue
+        if pending >= cc.max_pending:
+            raise CommentError("comment_backlog_cap_reached", f"{pending}/{cc.max_pending}")
         text = draft_reply(
             comment,
             _post_title_for(state, comment),
@@ -533,7 +545,9 @@ def check_comment_caps(
     else:
         now_dt = datetime.now(UTC)
     today_kst = now_dt.astimezone(KST).date()
-    posted = state.query("SELECT * FROM comment_attempts WHERE status = 'posted'")
+    posted = state.query(
+        "SELECT * FROM comment_attempts WHERE status IN ('posted', 'unknown')"
+    )
     daily = 0
     latest: datetime | None = None
     for attempt in posted:
@@ -558,11 +572,13 @@ def check_comment_caps(
         raise CommentError("comment_backlog_cap_reached", f"{pending}/{cc.max_pending}")
 
 
-def _refuse_prior_attempts(state: State, reply_id: str) -> None:
-    attempts = state.comment_attempts(reply_id)
+def _blocking_attempt(
+    state: State, post_url: str, comment_id: str
+) -> tuple[str, dict] | None:
+    attempts = state.comment_attempts_for_comment(post_url, comment_id)
     for attempt in attempts:
         if attempt.get("status") == "posted":
-            raise CommentError("comment_already_posted", str(attempt.get("attempt_id", "")))
+            return "comment_already_posted", attempt
     blocking = [
         attempt for attempt in attempts if attempt.get("status") in ("unknown", "started")
     ]
@@ -579,7 +595,20 @@ def _refuse_prior_attempts(state: State, reply_id: str) -> None:
             if latest.get("status") == "unknown"
             else "comment_in_progress"
         )
-        raise CommentError(reason, str(latest.get("attempt_id", "")))
+        return reason, latest
+    return None
+
+
+def blocking_comment_reason(state: State, post_url: str, comment_id: str) -> str | None:
+    found = _blocking_attempt(state, post_url, comment_id)
+    return found[0] if found else None
+
+
+def _refuse_prior_attempts(state: State, post_url: str, comment_id: str) -> None:
+    found = _blocking_attempt(state, post_url, comment_id)
+    if found is not None:
+        reason, attempt = found
+        raise CommentError(reason, str(attempt.get("attempt_id", "")))
 
 
 def _require_reply_approval(draft: dict, approval: Any) -> None:
@@ -632,7 +661,58 @@ def _clear_field(page: Any, target: Any) -> None:
         pass
 
 
-def compose_reply(page: Any, text: str, delay_ms: int = 500) -> None:
+def _reply_target_on_page(page: Any) -> str:
+    try:
+        form = page.locator(SELECTORS["comment_reply_form"])
+        if form.count() > 0:
+            return str(form.first.get_attribute("data-reply-to") or "").strip()
+    except Exception:
+        pass
+    try:
+        bound = page.locator("[data-reply-to]")
+        if bound.count() > 0:
+            return str(bound.first.get_attribute("data-reply-to") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def select_reply_target(page: Any, comment_id: str) -> None:
+    cid = str(comment_id or "").strip()
+    if not cid:
+        raise CommentError("comment_target_not_found", "empty")
+    try:
+        target = page.locator(SELECTORS["comment_target"].format(comment_id=cid))
+        count = target.count()
+    except Exception:
+        count = 0
+    if count == 0:
+        raise CommentError("comment_target_not_found", cid)
+    if _reply_target_on_page(page) == cid:
+        return
+    node = target.first
+    reply_button = node.locator(SELECTORS["comment_reply_button"])
+    try:
+        button_count = reply_button.count()
+    except Exception:
+        button_count = 0
+    if button_count == 0:
+        raise CommentError("comment_target_not_found", f"{cid}:reply_control_missing")
+    reply_button.first.click()
+    try:
+        page.wait_for_timeout(20)
+    except Exception:
+        pass
+    observed = _reply_target_on_page(page)
+    if observed != cid:
+        raise CommentError("comment_target_not_found", f"{cid}:bind_failed:{observed}")
+
+
+def compose_reply(
+    page: Any, text: str, *, comment_id: str | None = None, delay_ms: int = 500
+) -> None:
+    if comment_id:
+        select_reply_target(page, comment_id)
     field = page.locator(SELECTORS["comment_input"])
     if field.count() == 0:
         raise CommentError("comment_control_missing", SELECTORS["comment_input"])
@@ -712,12 +792,21 @@ def comment_readback(page: Any) -> dict:
         value = normalize_text(raw)
         if value:
             posted.append(value)
-    return {"box_text": normalize_text(box_text), "posted_texts": posted}
+    return {
+        "box_text": normalize_text(box_text),
+        "posted_texts": posted,
+        "reply_to_comment_id": _reply_target_on_page(page),
+    }
 
 
 def compare_comment_readback(expected: Any, observed: Any) -> list[str]:
     problems: list[str] = []
-    exp = normalize_text(expected)
+    if isinstance(expected, dict):
+        exp = normalize_text(expected.get("text", ""))
+        exp_target: str | None = str(expected.get("comment_id", "") or "")
+    else:
+        exp = normalize_text(expected)
+        exp_target = None
     obs = ""
     if isinstance(observed, dict):
         obs = normalize_text(observed.get("box_text", ""))
@@ -725,6 +814,14 @@ def compare_comment_readback(expected: Any, observed: Any) -> list[str]:
         obs = normalize_text(observed)
     if exp != obs:
         problems.append(f"box_text_mismatch:expected={exp!r},observed={obs!r}")
+    if exp_target is not None:
+        obs_target = ""
+        if isinstance(observed, dict):
+            obs_target = str(observed.get("reply_to_comment_id", "") or "").strip()
+        if exp_target != obs_target:
+            problems.append(
+                f"reply_target_mismatch:expected={exp_target!r},observed={obs_target!r}"
+            )
     return problems
 
 
@@ -757,14 +854,24 @@ def _close_page_quietly(page: Any) -> None:
 
 def rehearse_reply(
     page: Any,
-    text: str,
+    draft: dict | str,
     *,
     delay_ms: int = 500,
     receipt_dir: Path | str | None = None,
 ) -> dict:
+    if isinstance(draft, dict):
+        text = str(draft.get("text", ""))
+        comment_id = str(draft.get("comment_id", "") or "")
+        expected: Any = draft
+    else:
+        text = str(draft)
+        comment_id = ""
+        expected = text
+    if comment_id:
+        select_reply_target(page, comment_id)
     compose_reply(page, text, delay_ms=delay_ms)
     observed = comment_readback(page)
-    mismatches = compare_comment_readback(text, observed)
+    mismatches = compare_comment_readback(expected, observed)
     png_bytes: bytes | None = None
     try:
         png_bytes = page.screenshot(full_page=True)
@@ -805,9 +912,68 @@ def rehearse_reply(
     return result
 
 
-def _wait_for_posted_text(
-    page: Any, expected: str, *, timeout_ms: int = 5000, poll_ms: int = 50
-) -> bool:
+def _page_comments(page: Any) -> list[dict]:
+    results: list[dict] = []
+    try:
+        locator = page.locator(SELECTORS["comment_item"])
+        count = locator.count()
+    except Exception:
+        return results
+    for index in range(count):
+        node = locator.nth(index)
+        try:
+            comment_id = str(node.get_attribute("data-comment-id") or "").strip()
+        except Exception:
+            comment_id = ""
+        if not comment_id:
+            continue
+        text = ""
+        for key in ("comment_posted_text", "comment_text"):
+            try:
+                loc = node.locator(SELECTORS[key])
+                if loc.count() > 0:
+                    text = loc.first.inner_text().strip()
+                    if text:
+                        break
+            except Exception:
+                pass
+        if not text:
+            try:
+                text = node.inner_text().strip()
+            except Exception:
+                text = ""
+        author = ""
+        try:
+            author_loc = node.locator(SELECTORS["comment_author"])
+            if author_loc.count() > 0:
+                author = author_loc.first.inner_text().strip()
+        except Exception:
+            author = ""
+        try:
+            reply_to = str(node.get_attribute("data-reply-to") or "").strip()
+        except Exception:
+            reply_to = ""
+        results.append(
+            {
+                "comment_id": comment_id,
+                "text": text,
+                "normalized_text": normalize_text(text),
+                "author": author,
+                "reply_to_comment_id": reply_to,
+            }
+        )
+    return results
+
+
+def _wait_for_posted_comment(
+    page: Any,
+    expected: str,
+    previous_ids: set[str],
+    *,
+    reply_to: str | None = None,
+    timeout_ms: int = 5000,
+    poll_ms: int = 50,
+) -> str:
     expected_norm = normalize_text(expected)
     deadline = time.monotonic() + timeout_ms / 1000.0
     while True:
@@ -825,13 +991,21 @@ def _wait_for_posted_text(
                 raise
             except Exception:
                 pass
-        observed = comment_readback(page)
-        if expected_norm and any(
-            expected_norm == text or expected_norm in text
-            for text in observed.get("posted_texts", [])
-        ):
-            return True
+        entries = _page_comments(page)
+        new_entries = [entry for entry in entries if entry["comment_id"] not in previous_ids]
+        for entry in new_entries:
+            if not expected_norm or entry["normalized_text"] != expected_norm:
+                continue
+            entry_target = entry.get("reply_to_comment_id") or ""
+            if reply_to and entry_target and entry_target != reply_to:
+                continue
+            return str(entry["comment_id"])
         if time.monotonic() >= deadline:
+            existing_match = any(
+                entry["normalized_text"] == expected_norm for entry in entries
+            )
+            if existing_match:
+                raise CommentError("comment_post_mismatch", "existing_only")
             raise CommentError("comment_post_timeout", str(timeout_ms))
         page.wait_for_timeout(poll_ms)
 
@@ -852,8 +1026,9 @@ def post_reply(
     reply_id = str(draft.get("reply_id", ""))
     digest = str(draft.get("digest", ""))
     post_url = str(draft.get("post_url", ""))
+    comment_id = str(draft.get("comment_id", ""))
     if state is not None:
-        _refuse_prior_attempts(state, reply_id)
+        _refuse_prior_attempts(state, post_url, comment_id)
         check_comment_caps(state, cfg)
     attempt_id = f"catt-{uuid.uuid4().hex[:12]}"
     started_at = utc_now_iso()
@@ -863,6 +1038,8 @@ def post_reply(
             reply_id,
             digest,
             status="started",
+            post_url=post_url or None,
+            comment_id=comment_id or None,
             target_url=post_url or None,
             started_at=started_at,
         )
@@ -870,30 +1047,41 @@ def post_reply(
     try:
         if login_state(page) != "logged_in":
             raise CommentError("naver_login_required")
+        select_reply_target(page, comment_id)
         compose_reply(page, str(draft.get("text", "")), delay_ms=delay)
         observed = comment_readback(page)
-        mismatches = compare_comment_readback(draft.get("text", ""), observed)
+        mismatches = compare_comment_readback(draft, observed)
         if mismatches:
             _close_page_quietly(page)
             raise CommentError("comment_readback_mismatch", ";".join(mismatches))
+        previous_ids = {entry["comment_id"] for entry in _page_comments(page)}
         button = page.locator(SELECTORS["comment_submit"])
         if button.count() == 0:
             raise CommentError("comment_control_missing", SELECTORS["comment_submit"])
         clicked = True
         button.first.click()
-        _wait_for_posted_text(
-            page, str(draft.get("text", "")), timeout_ms=submit_timeout_ms
+        posted_comment_id = _wait_for_posted_comment(
+            page,
+            str(draft.get("text", "")),
+            previous_ids,
+            reply_to=comment_id or None,
+            timeout_ms=submit_timeout_ms,
         )
         finished_at = utc_now_iso()
         if state is not None:
             state.finish_comment_attempt(
-                attempt_id, "posted", target_url=post_url or None, finished_at=finished_at
+                attempt_id,
+                "posted",
+                target_url=post_url or None,
+                finished_at=finished_at,
+                posted_comment_id=posted_comment_id,
             )
         return {
             "attempt_id": attempt_id,
             "reply_id": reply_id,
             "digest": digest,
             "status": "posted",
+            "posted_comment_id": posted_comment_id,
             "target_url": post_url or None,
             "error": None,
             "started_at": started_at,
@@ -915,6 +1103,7 @@ def post_reply(
                 "reply_id": reply_id,
                 "digest": digest,
                 "status": "unknown",
+                "posted_comment_id": None,
                 "target_url": post_url or None,
                 "error": error,
                 "started_at": started_at,
@@ -945,11 +1134,18 @@ def run_comment_post(
         digest = str(draft.get("digest", ""))
         reply_id = f"rep-{digest[:12]}"
         draft["reply_id"] = reply_id
-    if not draft.get("post_url") and state is not None:
-        detail = state.get_comment_reply_detail(reply_id)
-        if detail is not None:
-            for key in ("post_url", "post_id", "comment_text", "comment_author", "topic_class"):
-                draft.setdefault(key, detail.get(key))
+    detail = state.get_comment_reply_detail(reply_id) if state is not None else None
+    if detail is not None:
+        for key in (
+            "post_url",
+            "post_id",
+            "comment_id",
+            "comment_text",
+            "comment_author",
+            "topic_class",
+        ):
+            if not draft.get(key):
+                draft[key] = detail.get(key)
     expected = comment_reply_digest(
         str(draft.get("comment_id", "")),
         str(draft.get("post_url", "") or ""),
@@ -964,24 +1160,26 @@ def run_comment_post(
         _require_reply_approval(draft, approval)
     try:
         with RunLock(cfg.home / "comments.lock"):
+            post_url = str(draft.get("post_url", "") or "")
+            comment_id = str(draft.get("comment_id", "") or "")
+            _refuse_prior_attempts(state, post_url, comment_id)
             if mode == "post":
-                _refuse_prior_attempts(state, reply_id)
                 check_comment_caps(state, cfg)
             from . import browser as browser_mod
 
             work = browser_mod.attach(cfg.cdp_endpoint)
             try:
                 page = work.page
-                post_url = str(draft.get("post_url", "") or "")
                 if not post_url:
                     raise CommentError("comment_post_url_missing", reply_id)
                 navigate(page, post_url)
                 if login_state(page) != "logged_in":
                     raise CommentError("naver_login_required")
+                select_reply_target(page, comment_id)
                 if mode == "rehearse":
                     receipt_dir = cfg.receipts_dir / "comments" / reply_id
                     result = rehearse_reply(
-                        page, str(draft.get("text", "")), delay_ms=delay, receipt_dir=receipt_dir
+                        page, draft, delay_ms=delay, receipt_dir=receipt_dir
                     )
                     return {
                         "attempt_id": f"rehearse-{reply_id}",
@@ -1005,37 +1203,18 @@ def run_comment_post(
 # verification
 
 
-def _comment_texts_on_page(page: Any) -> list[str]:
-    texts: list[str] = []
-    for key in ("comment_posted_text", "comment_text"):
-        try:
-            locator = page.locator(SELECTORS[key])
-            count = locator.count()
-        except Exception:
-            continue
-        for index in range(count):
-            try:
-                raw = locator.nth(index).inner_text()
-            except Exception:
-                try:
-                    raw = locator.nth(index).text_content() or ""
-                except Exception:
-                    raw = ""
-            value = normalize_text(raw)
-            if value:
-                texts.append(value)
-    return texts
-
-
 def verify_reply(
     driver: Any,
     post_url: str,
     draft: dict,
     *,
+    posted_comment_id: str | None = None,
     receipts_dir: Path | str | None = None,
 ) -> CommentOutcome:
     reply_id = str(draft.get("reply_id", "") or f"rep-{str(draft.get('digest', ''))[:12]}")
     expected = normalize_text(draft.get("text", ""))
+    expected_target = str(draft.get("comment_id", "") or "")
+    target_id = str(posted_comment_id or "").strip()
     checked_at = utc_now_iso()
     if receipts_dir is None:
         receipt_dir = default_home() / "receipts" / "comments" / reply_id
@@ -1065,7 +1244,7 @@ def verify_reply(
                 receipt_path=None,
                 checked_at=checked_at,
             )
-        texts = _comment_texts_on_page(driver)
+        entries = _page_comments(driver)
     except Exception as exc:
         return CommentOutcome(
             reply_id=reply_id,
@@ -1077,9 +1256,43 @@ def verify_reply(
             receipt_path=None,
             checked_at=checked_at,
         )
-    found = bool(expected) and any(expected == text or expected in text for text in texts)
-    status = "verified" if found else "mismatch"
-    observed = {"expected_text": expected, "found": found, "listed_texts": texts}
+    mismatches: list[str] = []
+    entry: dict | None = None
+    if not target_id:
+        status = "unverified"
+        observed: dict[str, Any] = {
+            "reason": "missing_posted_comment_id",
+            "expected_text": expected,
+            "posted_comment_id": None,
+            "found": False,
+        }
+    else:
+        entry = next(
+            (item for item in entries if item["comment_id"] == target_id), None
+        )
+        if entry is None:
+            mismatches.append("posted_comment_id_not_found")
+        else:
+            if entry["normalized_text"] != expected:
+                mismatches.append(
+                    f"reply_text_mismatch:expected={expected!r},"
+                    f"observed={entry['normalized_text']!r}"
+                )
+            entry_target = entry.get("reply_to_comment_id") or ""
+            if entry_target and expected_target and entry_target != expected_target:
+                mismatches.append(
+                    f"reply_target_mismatch:expected={expected_target!r},"
+                    f"observed={entry_target!r}"
+                )
+        status = "verified" if not mismatches else "mismatch"
+        observed = {
+            "expected_text": expected,
+            "posted_comment_id": target_id,
+            "found": entry is not None,
+            "entry": entry,
+            "listed_comment_ids": [item["comment_id"] for item in entries],
+            "mismatches": mismatches,
+        }
     png_bytes: bytes | None = None
     try:
         png_bytes = driver.screenshot(full_page=True)
@@ -1092,8 +1305,10 @@ def verify_reply(
         "checked_at": checked_at,
         "status": status,
         "expected": expected,
+        "expected_comment_id": expected_target,
+        "posted_comment_id": target_id or None,
         "observed": observed,
-        "mismatches": [] if found else ["reply_text_not_found"],
+        "mismatches": mismatches,
     }
     json_path, _png_path = _write_receipt(receipt_dir, "comment-verify", payload, png_bytes)
     return CommentOutcome(

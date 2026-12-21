@@ -64,6 +64,9 @@ SELECTORS = {
     # v0.2 comment list / reply form (generic mock-aligned anchors; live Naver unverified)
     "comment_item": "[data-comment-id]",
     "comment_list": "[data-comment-id]",
+    "comment_target": '[data-comment-id="{comment_id}"]',
+    "comment_reply_button": "[data-role='comment-reply']",
+    "comment_reply_form": "[data-role='comment-form']",
     "comment_author": "[data-role='comment-author']",
     "comment_text": "[data-role='comment-text']",
     "comment_input": "[data-role='comment-input']",

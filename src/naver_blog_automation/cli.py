@@ -18,6 +18,7 @@ from .collectors import CollectResult, SourceError, collect, load_sources
 from .comments import (
     CommentError,
     approve_reply,
+    blocking_comment_reason,
     check_comment_caps,
     collect_comments,
     comment_stats,
@@ -1117,12 +1118,19 @@ def cmd_comments_draft(args) -> int:
         ids = [args.comment_id] if args.comment_id else None
         if dry_run:
             if ids:
-                selected = [state.get_comment(cid) for cid in ids]
-                if any(comment is None for comment in selected):
-                    missing = next(cid for cid, comment in zip(ids, selected) if comment is None)
-                    print(f"error: comment_not_found:{missing}", file=sys.stderr)
-                    return 1
-                selected = [c for c in selected if c is not None]
+                all_comments = state.list_comments()
+                selected = []
+                for comment_id in ids:
+                    matches = [
+                        comment
+                        for comment in all_comments
+                        if comment["comment_id"] == comment_id
+                    ]
+                    if not matches:
+                        print(f"error: comment_not_found:{comment_id}", file=sys.stderr)
+                        return 1
+                    selected.extend(matches)
+                explicit_ids = True
             else:
                 selected = [
                     comment
@@ -1130,6 +1138,7 @@ def cmd_comments_draft(args) -> int:
                     if comment.get("status") == "new"
                     and comment.get("topic_class") != "spam"
                 ]
+                explicit_ids = False
             pending = len(state.list_comment_replies(status="pending"))
             if pending >= cfg.comments.max_pending:
                 print(
@@ -1140,6 +1149,14 @@ def cmd_comments_draft(args) -> int:
             count = 0
             for comment in selected:
                 if comment.get("topic_class") == "spam" or comment.get("status") == "skipped":
+                    continue
+                blocked = blocking_comment_reason(
+                    state, str(comment["post_url"]), str(comment["comment_id"])
+                )
+                if blocked:
+                    if explicit_ids:
+                        print(f"error: {blocked}:{comment['comment_id']}", file=sys.stderr)
+                        return 1
                     continue
                 count += 1
                 print(
@@ -1255,6 +1272,7 @@ def cmd_comments_verify(args) -> int:
                 driver,
                 str(reply.get("post_url") or ""),
                 reply,
+                posted_comment_id=attempt.get("posted_comment_id"),
                 receipts_dir=cfg.receipts_dir / "comments" / args.reply_id,
             )
         finally:

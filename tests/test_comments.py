@@ -54,9 +54,12 @@ def _sequence_transport(responses: list[str]) -> tuple[httpx.MockTransport, dict
     return httpx.MockTransport(handler), calls
 
 
-def _draft_and_approval(text: str = "감사합니다. 도움이 되었어요.", reply_id: str = "rep-1"):
-    comment_id = "c-1"
-    post_url = "https://blog.naver.com/demo-blog/100"
+def _draft_and_approval(
+    text: str = "감사합니다. 도움이 되었어요.",
+    reply_id: str = "rep-1",
+    comment_id: str = "c-1",
+    post_url: str = "https://blog.naver.com/demo-blog/100",
+):
     digest = comment_reply_digest(comment_id, post_url, text)
     draft = {
         "reply_id": reply_id,
@@ -295,7 +298,9 @@ def test_digest_approval_reject_and_require(cfg_factory):
 def _add_attempt(state: State, attempt_id: str, reply_id: str, status: str, stamp: str) -> None:
     state.create_comment_attempt(attempt_id, reply_id, "digest", started_at=stamp)
     state.finish_comment_attempt(
-        attempt_id, status, finished_at=stamp if status == "posted" else None
+        attempt_id,
+        status,
+        finished_at=stamp if status in ("posted", "unknown") else None,
     )
 
 
@@ -328,6 +333,35 @@ def test_check_comment_caps_daily_kst_and_interval(cfg_factory):
         )
 
 
+def test_unknown_attempts_count_toward_caps_and_interval(cfg_factory):
+    cfg = cfg_factory(
+        comments={"max_per_day": 2, "min_interval_seconds": 0, "max_pending": 50}
+    )
+    with State(cfg.home / "unknown-daily.db") as state:
+        _add_attempt(state, "a1", "r1", "posted", "2026-01-04T15:10:00+00:00")
+        _add_attempt(state, "a2", "r2", "unknown", "2026-01-04T15:20:00+00:00")
+        with pytest.raises(CommentError) as exc:
+            check_comment_caps(state, cfg, now=datetime(2026, 1, 5, 0, 30, tzinfo=KST))
+        assert exc.value.reason == "comment_daily_cap_reached"
+
+    cfg_interval = cfg_factory(
+        comments={"max_per_day": 10, "min_interval_seconds": 300, "max_pending": 50}
+    )
+    with State(cfg.home / "unknown-interval.db") as state:
+        state.create_comment_attempt(
+            "a1",
+            "r1",
+            "digest",
+            status="unknown",
+            started_at="2026-01-05T01:00:00+09:00",
+        )
+        with pytest.raises(CommentError) as exc:
+            check_comment_caps(
+                state, cfg_interval, now=datetime(2026, 1, 5, 1, 2, tzinfo=KST)
+            )
+        assert exc.value.reason == "comment_interval_not_elapsed"
+
+
 def test_check_comment_caps_pending_backlog(cfg_factory):
     cfg = cfg_factory(
         comments={"max_per_day": 10, "min_interval_seconds": 0, "max_pending": 1}
@@ -343,30 +377,60 @@ def test_check_comment_caps_pending_backlog(cfg_factory):
 def test_once_only_attempt_guards_and_failed_retry(cfg_factory):
     cfg = cfg_factory(comments={"max_per_day": 10, "min_interval_seconds": 0})
     with State(tmp_path_state(cfg)) as state:
-        draft, approval = _draft_and_approval()
         page = _LoginPage()
 
-        state.create_comment_attempt("a1", "rep-1", draft["digest"])
+        draft, approval = _draft_and_approval(comment_id="c-posted")
+        state.create_comment_attempt(
+            "a1",
+            "rep-1",
+            draft["digest"],
+            post_url=draft["post_url"],
+            comment_id=draft["comment_id"],
+        )
         state.finish_comment_attempt("a1", "posted", target_url=draft["post_url"])
         with pytest.raises(CommentError) as exc:
             post_reply(page, draft, approval, cfg, state)
         assert exc.value.reason == "comment_already_posted"
 
-        draft2, approval2 = _draft_and_approval(reply_id="rep-2")
-        state.create_comment_attempt("a2", "rep-2", draft2["digest"])
+        draft2, approval2 = _draft_and_approval(
+            reply_id="rep-2", comment_id="c-unknown"
+        )
+        state.create_comment_attempt(
+            "a2",
+            "rep-2",
+            draft2["digest"],
+            post_url=draft2["post_url"],
+            comment_id=draft2["comment_id"],
+        )
         state.finish_comment_attempt("a2", "unknown", error="boom")
         with pytest.raises(CommentError) as exc:
             post_reply(page, draft2, approval2, cfg, state)
         assert exc.value.reason == "comment_outcome_unknown"
 
-        draft3, approval3 = _draft_and_approval(reply_id="rep-3")
-        state.create_comment_attempt("a3", "rep-3", draft3["digest"])
+        draft3, approval3 = _draft_and_approval(
+            reply_id="rep-3", comment_id="c-started"
+        )
+        state.create_comment_attempt(
+            "a3",
+            "rep-3",
+            draft3["digest"],
+            post_url=draft3["post_url"],
+            comment_id=draft3["comment_id"],
+        )
         with pytest.raises(CommentError) as exc:
             post_reply(page, draft3, approval3, cfg, state)
         assert exc.value.reason == "comment_in_progress"
 
-        draft4, approval4 = _draft_and_approval(reply_id="rep-4")
-        state.create_comment_attempt("a4", "rep-4", draft4["digest"])
+        draft4, approval4 = _draft_and_approval(
+            reply_id="rep-4", comment_id="c-failed"
+        )
+        state.create_comment_attempt(
+            "a4",
+            "rep-4",
+            draft4["digest"],
+            post_url=draft4["post_url"],
+            comment_id=draft4["comment_id"],
+        )
         state.finish_comment_attempt("a4", "failed", error="pre-click failure")
         with pytest.raises(CommentError) as exc:
             post_reply(page, draft4, approval4, cfg, state)
@@ -374,6 +438,132 @@ def test_once_only_attempt_guards_and_failed_retry(cfg_factory):
         attempts = state.comment_attempts("rep-4")
         assert len(attempts) == 2
         assert attempts[-1]["status"] == "failed"
+
+
+def test_blocking_guard_is_per_target_comment_and_redraft_cannot_bypass(cfg_factory):
+    cfg = cfg_factory(comments={"max_per_day": 10, "min_interval_seconds": 0})
+    with State(tmp_path_state(cfg)) as state:
+        import_comments(
+            state,
+            [
+                _comment(comment_id="c-x"),
+                _comment(comment_id="c-y", text="좋은 글 감사합니다!"),
+            ],
+            cfg=cfg,
+        )
+        post_url = "https://blog.naver.com/demo-blog/100"
+        state.create_comment_attempt(
+            "a-x",
+            "rep-old",
+            "digest-old",
+            post_url=post_url,
+            comment_id="c-x",
+            started_at="2026-01-05T00:00:00+00:00",
+        )
+        state.finish_comment_attempt("a-x", "unknown", error="boom")
+
+        new_draft, new_approval = _draft_and_approval(
+            text="다른 답글입니다.", reply_id="rep-new", comment_id="c-x"
+        )
+        with pytest.raises(CommentError) as exc:
+            queue_reply(state, "c-x", "다른 답글입니다.", post_url=post_url)
+        assert exc.value.reason == "comment_outcome_unknown"
+        with pytest.raises(CommentError) as exc:
+            draft_replies(
+                state, cfg, ids=["c-x"], llm=lambda messages: "감사합니다."
+            )
+        assert exc.value.reason == "comment_outcome_unknown"
+        with pytest.raises(CommentError) as exc:
+            post_reply(_LoginPage(), new_draft, new_approval, cfg, state)
+        assert exc.value.reason == "comment_outcome_unknown"
+
+        other_draft, other_approval = _draft_and_approval(
+            reply_id="rep-y", comment_id="c-y"
+        )
+        with pytest.raises(CommentError) as exc:
+            post_reply(_LoginPage(), other_draft, other_approval, cfg, state)
+        assert exc.value.reason == "naver_login_required"
+
+        posted_draft, _posted_approval = _draft_and_approval(
+            text="성공 답글입니다.",
+            reply_id="rep-posted",
+            comment_id="c-y",
+            post_url="https://blog.naver.com/demo-blog/101",
+        )
+        state.create_comment_attempt(
+            "a-y",
+            "rep-posted",
+            posted_draft["digest"],
+            post_url=posted_draft["post_url"],
+            comment_id="c-y",
+        )
+        state.finish_comment_attempt("a-y", "posted")
+        revised_draft, revised_approval = _draft_and_approval(
+            text="수정 답글입니다.",
+            reply_id="rep-y-revised",
+            comment_id="c-y",
+            post_url="https://blog.naver.com/demo-blog/101",
+        )
+        with pytest.raises(CommentError) as exc:
+            post_reply(_LoginPage(), revised_draft, revised_approval, cfg, state)
+        assert exc.value.reason == "comment_already_posted"
+
+
+def test_composite_comment_identity_and_no_cross_post_join_leakage(cfg_factory):
+    cfg = cfg_factory()
+    url_a = "https://blog.naver.com/demo-blog/100"
+    url_b = "https://blog.naver.com/demo-blog/200"
+    with State(tmp_path_state(cfg)) as state:
+        result = import_comments(
+            state,
+            [
+                _comment(
+                    comment_id="c-1",
+                    post_url=url_a,
+                    text="첫 글 질문입니다. 어떻게 하나요?",
+                ),
+                _comment(
+                    comment_id="c-1",
+                    post_url=url_b,
+                    text="둘째 글 질문입니다. 어떻게 하나요?",
+                ),
+            ],
+            cfg=cfg,
+        )
+        assert result["imported"] == 2
+        assert result["duplicates"] == 0
+        assert state.count("comments") == 2
+        assert state.get_comment("c-1", url_a)["text"].startswith("첫 글")
+        assert state.get_comment("c-1", url_b)["text"].startswith("둘째 글")
+
+        state.set_comment_status("c-1", "drafted", url_a)
+        assert state.get_comment("c-1", url_a)["status"] == "drafted"
+        assert state.get_comment("c-1", url_b)["status"] == "new"
+
+        reply_a = queue_reply(state, "c-1", "첫 답글입니다.", post_url=url_a)
+        reply_b = queue_reply(state, "c-1", "둘째 답글입니다.", post_url=url_b)
+        assert reply_a["reply_id"] != reply_b["reply_id"]
+        assert reply_a["digest"] != reply_b["digest"]
+        assert reply_a["post_url"] == url_a
+        assert reply_b["post_url"] == url_b
+
+        detail_a = state.get_comment_reply_detail(reply_a["reply_id"])
+        detail_b = state.get_comment_reply_detail(reply_b["reply_id"])
+        assert detail_a["post_url"] == url_a
+        assert detail_a["comment_text"].startswith("첫 글")
+        assert detail_b["post_url"] == url_b
+        assert detail_b["comment_text"].startswith("둘째 글")
+
+        approved_a = approve_reply(state, reply_a["reply_id"], reply_a["digest"])
+        approved_b = approve_reply(state, reply_b["reply_id"], reply_b["digest"])
+        assert approved_a["post_url"] == url_a
+        assert approved_b["post_url"] == url_b
+        assert approved_a["digest"] == comment_reply_digest(
+            "c-1", url_a, "첫 답글입니다."
+        )
+        assert approved_b["digest"] == comment_reply_digest(
+            "c-1", url_b, "둘째 답글입니다."
+        )
 
 
 def test_post_reply_requires_approved_digest(cfg_factory):
