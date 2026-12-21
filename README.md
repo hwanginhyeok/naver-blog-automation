@@ -8,7 +8,7 @@
 
 A local-first, single-operator kit for a Naver Blog: collect official/press sources (RSS/Atom/HTML), rank topics, draft Korean posts through an OpenAI-compatible LLM, run deterministic verification and calculator hooks, render cover/preview PNGs from Jinja2 HTML, hold every post at a human approval gate bound to the exact draft digest, compose the approved post block-by-block into Naver SmartEditor ONE through a dedicated Chrome profile (CDP), publish (private by default), and read the post back to record an outcome receipt. Pipeline stages are idempotent, but publishing is once-only per post: a `started`/`unknown`/`published` attempt blocks new publishes until a human reconciles, and nothing auto-retries. Rehearse first with `publish <post_id> --rehearse` (composes and reads back without saving or publishing), then `publish`, then `verify`; a stale login stops with `needs_login`, and the operator signs in again in the dedicated Chrome profile (no credentials are stored or asked for). See the block diagram in `docs/system-block-diagram.html`, the build contract in `docs/architecture.md`, the step-by-step setup in [docs/quickstart.md](docs/quickstart.md), and terms/security notes in [docs/security.md](docs/security.md). License: MIT.
 
-## 검증 상태 / Verification status (v0.1)
+## 검증 상태 / Verification status (v0.1–v0.2)
 
 v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`)에 대해서만 끝단(조판·되읽기·발행 결과 검증)까지 검증되었으며, 실제 네이버 블로그에서는 검증되지 않았습니다. `browser.py`의 `SELECTORS`는 최선 노력(best-effort) 기준값이라 네이버 화면 구조가 바뀌면 갱신이 필요합니다. 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.1의 실제(live) 발행은 미검증 상태입니다.
 
@@ -110,11 +110,13 @@ python3 scripts/check_blocks.py                # 블록도 data-block ↔ 모듈
 
 기본 테스트 스위트는 네트워크·실제 Chrome 없이 오프라인으로 돕니다. Playwright 실제 스크린샷 테스트는 `browser` 마커가 붙어 있고 `NAVER_BLOG_BROWSER_TESTS=1`일 때만 실행됩니다.
 
-## v0.1 범위와 비목표
+## v0.2 범위와 비목표
 
-포함: 수집·선별·초안 생성·검증(계산기 훅 포함)·미디어 렌더·사람 승인 게이트·SmartEditor 블록 조판·CDP 발행(기본 비공개)·발행 결과 검증·상태/실행 로그·알림·스케줄 템플릿·doctor/stats.
+포함(v0.1): 수집·선별·초안 생성·검증(계산기 훅 포함)·미디어 렌더·사람 승인 게이트·SmartEditor 블록 조판·CDP 발행(기본 비공개)·발행 결과 검증·상태/실행 로그·알림·스케줄 템플릿·doctor/stats.
 
-v0.1에서 인터페이스만 두는 것(미구현): 댓글 모니터링·답글 자동화, 대량 발행, 다계정 호스팅, AI 이미지 생성 백엔드, 링크 카드 삽입, 자동 승인, 클라우드 배포.
+포함(v0.2 추가): 페르소나 추출·적용·신원 누출 가드, 댓글 가져오기·수집·분류·답글 초안·승인·게시·검증·상한, 네이버 블로그 검색 노출 점검, 운영자 지표 가져오기·성장 스냅샷·리포트, 이웃/교류 후보 베팅·일일 계획.
+
+v0.2에서도 인터페이스만 두는 것(미구현) / 비목표: 대량 발행·대량 댓글, 다계정 클라우드 호스팅, AI 이미지 생성 백엔드, 링크 카드 삽입, 자동 승인, 자동 팔로우·언팔로우·자동 방문·대댓글 자동 탐색, 실제 네이버 화면에서의 라이브 검증(모의 fixture로만 검증).
 
 ## 라이선스
 

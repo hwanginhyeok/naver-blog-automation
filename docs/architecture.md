@@ -377,10 +377,12 @@ src/naver_blog_automation/
   cli.py config.py models.py state.py collectors.py topics.py content.py
   verify.py media.py compose.py gate.py publish.py outcome.py notify.py
   schedule.py ops.py llm.py browser.py
+  persona.py comments.py exposure.py growth.py engagement.py   # v0.2 additions
 config/example.yaml config/sources.example.yaml
 templates/media/cover.html templates/preview.html templates/prompts/
 knowledge/example.md
 tests/ (unit + mock editor/comment E2E + fixtures)
+templates/prompts/{post,comment,persona}.md
 scripts/check_blocks.py scripts/schedule/ launchd + cron examples
 docs/architecture.md docs/system-block-diagram.html docs/system-block-diagram.md
 docs/quickstart.md docs/security.md
