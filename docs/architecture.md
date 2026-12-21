@@ -263,11 +263,18 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    before opening the editor.
 3. **Login check.** If the write screen redirects to login, stop with
    `naver_login_required`; the tool never submits credentials.
-4. **Restore prompt refusal.** On entering postwrite, a visible
-   `.se-popup-alert-confirm` whose text carries `작성 중인 글` / `이어서 작성` means
-   an unsaved draft can be restored. Refuse `restore_prompt_present` before any
-   click or typing and never auto-click cancel (cancel discards the draft); the
-   operator resolves it manually in the dedicated Chrome profile.
+4. **Editor SPA readiness + restore prompt.** After navigation to postwrite,
+   `wait_for_editor_ready` polls up to 20 s for `.se-documentTitle` (or
+   `.se-title-text`) and re-checks the restore popup after a short settle window
+   because the popup may appear after the title; timeout refuses
+   `editor_not_ready`. A visible `.se-popup-alert-confirm` whose text carries
+   `작성 중인 글` / `이어서 작성` means an unsaved draft can be restored. By default
+   refuse `restore_prompt_present` before any click or typing and never
+   auto-click cancel (cancel discards the draft); the operator resolves it
+   manually in the dedicated Chrome profile. Only with explicit
+   `--allow-restore-cancel` (`allow_restore_cancel=True`) does the kit click the
+   popup's cancel button (`.se-popup-button-cancel` or exact text `취소`) to
+   discard that leftover auto-save and proceed.
 5. **Block-by-block composition, not HTML paste.** The editor root is
    `.se-content` inside `.se-body`. The title component is
    `.se-component.se-documentTitle`; click `.se-title-text`, use
@@ -318,11 +325,12 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
 8. **No auto-retry.** Once the publish commit click happened, a failure/timeout
    is `unknown`, because a post may exist. Report it; reconcile by hand or
    verify.
-9. **Rehearse mode.** Composes title/body blocks in the real editor, performs
-   content read-back, screenshots receipts, then discards the tab — never opens
-   the publish layer and never clicks save or publish. A real blog may still
-   keep an autosave draft, so do not rehearse repeatedly on an account with an
-   active unsaved draft; the restore prompt gate protects it.
+9. **Rehearse mode.** Waits for editor readiness, composes title/body blocks in
+   the real editor, performs content read-back, screenshots receipts, then
+   discards the tab — never opens the publish layer and never clicks save or
+   publish. A real blog may still keep an autosave draft, so do not rehearse
+   repeatedly on an account with an active unsaved draft; the restore prompt
+   gate protects it.
 10. **Once-only publish guard.** Before a publish attempt (not rehearsal),
    check prior attempts for the same `post_id`: `published` refuses
    `already_published`, `unknown` refuses `publish_outcome_unknown`, `started`
@@ -338,7 +346,13 @@ After a publish attempt, read the post URL:
 - `public` → fetch as a logged-out client and compare blocks. A successful
   unauthenticated read is the only inference allowed for observed visibility.
 - private/other → read through the bound logged-in driver in a throwaway tab
-  (a logged-out read would report a false mismatch).
+  (a logged-out read would report a false mismatch). Real PostView pages wrap
+  the post in a child frame: wait for and read the frame containing
+  `.se-main-container` (fallback `.se-title-text`), parse paragraphs only from
+  `.se-component.se-text .se-text-paragraph`, headings from `se-sectionTitle`,
+  and map `se-horizontalLine` → divider. Detect private visibility only from a
+  visible short element with exact text `비공개` outside `.se-main-container`;
+  absence leaves visibility empty (mismatch, not inferred private).
 - no session available for a non-public post → `unverified`, never `failed`.
 - Observed visibility and category are never backfilled from expected values.
   A missing or different observation is a mismatch (`visibility_mismatch`,
@@ -391,11 +405,15 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   quotation style control, image file input, top-bar publish open, publish
   layer with `#tag-input`/`#radio_time1`/visibility radios/labels/category,
   in-layer commit, confirm popup, restore prompt `.se-popup-alert-confirm`,
-  read-back DOM). Playwright tests cover: successful compose + readback,
-  mismatch refusal, restore prompt refusal with zero cancel/submit clicks,
+  read-back DOM). `tests/fixtures/mock_post.html` mirrors a PostView iframe with
+  `.se-main-container` and a `비공개` marker. Playwright tests cover: successful
+  compose + readback, delayed editor title SPA wait, restore prompt refusal with
+  zero cancel/submit clicks, delayed-after-title restore popup, explicit
+  `--allow-restore-cancel` cancel, `editor_not_ready` timeout, mismatch refusal,
   publish layer must open before commit, visibility private checked, tags
   cleared, empty category allowed, success URL wait, timeout after commit →
-  `unknown` and no retry, rehearse never opens the layer or saves.
+  `unknown` and no retry, rehearse never opens the layer or saves, and
+  `verify_post` reading the PostView iframe frame with its private marker.
 - **Mock LLM:** a fake OpenAI-compatible server (or injected transport).
 - **CI:** ruff + pytest; Playwright Chromium installed; zero secrets; no live
   network calls.
@@ -403,11 +421,13 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   `--rehearse` first; a single private test post then delete; never a public
   post.
 - **Verification status (v0.1):** the kit is verified end-to-end only against
-  the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`,
-  updated to mirror the Dec-2026 DOM), not against live Naver. `browser.py
-  SELECTORS` use the real Dec-2026 anchors, but live Naver remains unverified
-  by tests/mocks; PM live check pending. Run `publish --rehearse` on your own
-  blog before any real publish; live publishing is unverified in v0.1.
+  the local mock SmartEditor and PostView fixtures (`tests/fixtures/mock_editor.html`,
+  `tests/fixtures/mock_post.html`, mirroring the Dec-2026 observed DOM), not
+  against live Naver. `browser.py SELECTORS`, the editor SPA wait and the
+  PostView frame/private-marker parser reflect Dec-2026 live observations, but
+  the live Naver CLI run is unverified here and will be recorded by the PM
+  after merge. Run `publish --rehearse` and `verify` on your own blog before
+  any real publish; live publishing is unverified in v0.1.
 
 ## 10. Repository layout
 
