@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "naver-blog-automation"
+version = "0.1.0"
+description = "Local-first Naver Blog automation kit: collect sources, draft, verify, approve and publish with a human gate."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "hwanginhyeok" }]
+keywords = ["naver-blog", "automation", "playwright", "llm"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+  "httpx",
+  "feedparser",
+  "beautifulsoup4",
+  "pydantic>=2",
+  "PyYAML",
+  "Jinja2",
+  "Pillow",
+  "playwright",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+naver-blog = "naver_blog_automation.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/naver_blog_automation"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "browser: real Playwright Chromium media test (set NAVER_BLOG_BROWSER_TESTS=1)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

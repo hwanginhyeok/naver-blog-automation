@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #ffffff;
+      color: #111827;
+      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+      line-height: 1.75;
+    }
+    .page {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 56px 40px 80px;
+    }
+    .meta {
+      font-size: 13px;
+      color: #6b7280;
+      margin-bottom: 12px;
+      word-break: break-all;
+    }
+    h1 {
+      font-size: 38px;
+      line-height: 1.3;
+      letter-spacing: -0.02em;
+      margin-bottom: 16px;
+      word-break: keep-all;
+    }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 36px; }
+    .tag {
+      font-size: 13px;
+      padding: 4px 10px;
+      border: 1px solid #e5e7eb;
+      border-radius: 999px;
+      color: #374151;
+    }
+    h2 { font-size: 24px; margin: 32px 0 12px; }
+    p { margin: 12px 0; font-size: 17px; }
+    blockquote {
+      margin: 20px 0;
+      padding: 16px 20px;
+      border-left: 4px solid #03c75a;
+      background: #f9fafb;
+    }
+    blockquote cite { display: block; margin-top: 8px; font-style: normal; color: #6b7280; font-size: 14px; }
+    figure { margin: 24px 0; }
+    figure img { max-width: 100%; height: auto; display: block; border-radius: 8px; }
+    figcaption { margin-top: 8px; font-size: 14px; color: #6b7280; }
+    table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 15px; }
+    th, td { border: 1px solid #d1d5db; padding: 8px 12px; text-align: left; }
+    tr:first-child td { background: #f3f4f6; font-weight: 600; }
+    hr { border: none; border-top: 1px solid #e5e7eb; margin: 28px 0; }
+    pre { white-space: pre-wrap; background: #f3f4f6; padding: 12px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <article class="page">
+    <div class="meta">category: {{ post.category }} · visibility: {{ post.visibility }} · digest: {{ digest }}</div>
+    <h1>{{ post.title }}</h1>
+    <div class="tags">
+      {% for tag in post.tags %}<span class="tag">#{{ tag }}</span>{% endfor %}
+    </div>
+    {% for block in blocks %}
+      {% if block.type == "text" %}
+        <p>{{ block.text }}</p>
+      {% elif block.type == "heading" %}
+        <h2>{{ block.text }}</h2>
+      {% elif block.type == "quotation" %}
+        <blockquote class="quotation {{ block.style }}"><p>{{ block.text }}</p>{% if block.source %}<cite>{{ block.source }}</cite>{% endif %}</blockquote>
+      {% elif block.type == "image" %}
+        <figure>
+          <img src="{{ block.src or block.path }}" alt="{{ block.alt }}">
+          {% if block.caption %}<figcaption>{{ block.caption }}</figcaption>{% endif %}
+        </figure>
+      {% elif block.type == "table" %}
+        <table>
+          {% for row in block.rows %}
+          <tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </table>
+      {% elif block.type == "divider" %}
+        <hr>
+      {% else %}
+        <pre>{{ block }}</pre>
+      {% endif %}
+    {% endfor %}
+  </article>
+</body>
+</html>

@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import pytest
+
+from naver_blog_automation import publish as publish_mod
+from naver_blog_automation.gate import post_digest
+from naver_blog_automation.models import Approval
+from naver_blog_automation.publish import (
+    PublishError,
+    PublishTarget,
+    compare_readback,
+    expected_readback,
+    normalize_text,
+    publish,
+    validate_post_for_publish,
+)
+from naver_blog_automation.state import RunLock, State
+
+
+def _post(**overrides):
+    post = {
+        "post_id": "p1",
+        "title": "제목\u200b 입니다",
+        "category": "정책",
+        "tags": ["정책", "안내"],
+        "visibility": "private",
+        "blocks": [
+            {"type": "text", "text": "첫째  문단"},
+            {"type": "heading", "text": "소제목"},
+            {"type": "quotation", "style": "line", "text": "인용", "source": "출처"},
+            {"type": "image", "path": "runs/x/cover.png"},
+            {"type": "table", "rows": [["항목", "값"], ["a", "1"]]},
+            {"type": "divider"},
+        ],
+    }
+    post.update(overrides)
+    return post
+
+
+def test_publish_target_validation():
+    target = PublishTarget("demo-blog", "http://127.0.0.1:9222")
+    assert target.blog_id == "demo-blog"
+    with pytest.raises(PublishError) as exc:
+        PublishTarget("", "http://127.0.0.1:9222")
+    assert exc.value.reason == "blog_id_required"
+    for endpoint in ("http://192.168.0.5:9222", "https://example.com:9222", "not-a-url"):
+        with pytest.raises(PublishError) as exc:
+            PublishTarget("demo-blog", endpoint)
+        assert exc.value.reason == "cdp_endpoint_not_loopback"
+
+
+def test_validate_post_refuses_named_invalid_shapes():
+    with pytest.raises(PublishError) as exc:
+        validate_post_for_publish(_post(blocks=[{"type": "link_card", "url": "https://example.go.kr"}]))
+    assert exc.value.reason == "unsupported_block:link_card"
+
+    with pytest.raises(PublishError) as exc:
+        validate_post_for_publish(
+            _post(blocks=[{"type": "table", "rows": [["a"], ["b", "c"]]}])
+        )
+    assert exc.value.reason == "table_rows_ragged"
+
+    with pytest.raises(PublishError) as exc:
+        validate_post_for_publish(
+            _post(blocks=[{"type": "table", "rows": [["1", "2", "3", "4", "5", "6"]]}])
+        )
+    assert exc.value.reason == "table_too_many_columns"
+
+    with pytest.raises(PublishError) as exc:
+        validate_post_for_publish(_post(blocks=[{"type": "heading", "text": "h", "level": 3}]))
+    assert exc.value.reason == "unsupported_heading_level"
+
+    with pytest.raises(PublishError) as exc:
+        validate_post_for_publish(
+            _post(blocks=[{"type": "quotation", "text": "q", "style": "box"}])
+        )
+    assert exc.value.reason == "unsupported_quotation_style"
+
+    validate_post_for_publish(_post())
+
+
+def test_compare_readback_normalizes_and_reports_fields():
+    post = _post()
+    expected = expected_readback(post)
+    assert expected["title"] == "제목 입니다"
+    assert expected["paragraphs"] == ["첫째 문단"]
+    assert expected["images"] == ["cover.png"]
+
+    assert compare_readback(expected, expected) == []
+
+    observed = dict(expected)
+    observed["title"] = "다른 제목"
+    observed["paragraphs"] = ["첫째 문단", "추가"]
+    observed["images"] = []
+    observed["quotations"] = [{"style": "corner", "text": "다른 인용", "source": ""}]
+    observed["tables"] = [[["항목", "다른값"], ["a", "1"]]]
+    observed["tags"] = ["정책"]
+    observed["visibility"] = "public"
+    problems = compare_readback(expected, observed)
+    for reason in (
+        "title_mismatch",
+        "paragraph_count_mismatch:expected=1,observed=2",
+        "image_count_mismatch:expected=1,observed=0",
+        "quotation_text_mismatch:0",
+        "quotation_source_mismatch:0",
+        "quotation_style_mismatch:0",
+        "table_cells_mismatch:0",
+        "tags_mismatch",
+        "visibility_mismatch",
+    ):
+        assert reason in problems
+
+    same = expected_readback(post)
+    same["title"] = " 제목\u200c\u200d  입니다 "
+    assert normalize_text(same["title"]) == "제목 입니다"
+    assert compare_readback(expected, same) == []
+
+
+def test_publish_requires_approval_for_exact_digest():
+    post = _post()
+    digest = post_digest(post)
+    good = Approval(post_id="p1", digest=digest, status="approved")
+    assert good.digest == digest
+
+    with pytest.raises(PublishError) as exc:
+        publish(None, post, Approval(post_id="p1", digest="bad", status="approved"))
+    assert exc.value.reason == "digest_mismatch"
+
+    with pytest.raises(PublishError) as exc:
+        publish(None, post, Approval(post_id="p1", digest=digest, status="rejected"))
+    assert exc.value.reason == "not_approved"
+
+    with pytest.raises(PublishError) as exc:
+        publish(None, post, Approval(post_id="other", digest=digest, status="approved"))
+    assert exc.value.reason == "approval_post_mismatch"
+
+    changed = _post(title="바뀐 제목")
+    with pytest.raises(PublishError) as exc:
+        publish(None, changed, good)
+    assert exc.value.reason == "digest_mismatch"
+
+
+def _approval_for(post: dict) -> Approval:
+    return Approval(post_id=post["post_id"], digest=post_digest(post), status="approved")
+
+
+class _LoginRequiredPage:
+    url = "https://nid.naver.com/nidlogin.login"
+
+
+def test_prior_attempt_states_block_publish_and_failed_allows_retry(tmp_path):
+    post = _post()
+    for status, reason in (
+        ("published", "already_published"),
+        ("unknown", "publish_outcome_unknown"),
+        ("started", "publish_in_progress"),
+    ):
+        with State(tmp_path / f"{status}.db") as state:
+            state.create_publish_attempt(
+                "att1", post["post_id"], post_digest(post), "private"
+            )
+            state.finish_publish_attempt("att1", status, finished_at="2026-01-01T00:00:01")
+            with pytest.raises(PublishError) as exc:
+                publish(None, post, _approval_for(post), state=state, delay_ms=0)
+            assert exc.value.reason == reason
+            assert exc.value.detail == "att1"
+            assert len(state.publish_attempts(post["post_id"])) == 1
+    with State(tmp_path / "failed.db") as state:
+        state.create_publish_attempt(
+            "att1", post["post_id"], post_digest(post), "private"
+        )
+        state.finish_publish_attempt("att1", "failed", error="before click")
+        with pytest.raises(PublishError) as exc:
+            publish(
+                _LoginRequiredPage(), post, _approval_for(post), state=state, delay_ms=0
+            )
+        assert exc.value.reason == "naver_login_required"
+        attempts = state.publish_attempts(post["post_id"])
+        assert len(attempts) == 2
+        assert attempts[1]["status"] == "failed"
+
+
+def test_run_publish_lock_busy_refuses_before_browser(cfg_factory):
+    post = _post()
+    cfg = cfg_factory()
+    with RunLock(cfg.home / "publish.lock"), pytest.raises(PublishError) as exc:
+        publish_mod.run_publish(cfg, post, _approval_for(post))
+    assert exc.value.reason == "publish_lock_busy"
+
+
+def test_compare_readback_sequence_visibility_and_category():
+    post = _post()
+    expected = expected_readback(post)
+    assert expected["sequence"] == [
+        "text",
+        "heading",
+        "quotation",
+        "image",
+        "table",
+        "divider",
+    ]
+
+    reordered = expected_readback(
+        _post(
+            blocks=[
+                {"type": "heading", "text": "소제목"},
+                {"type": "text", "text": "첫째  문단"},
+                {"type": "quotation", "style": "line", "text": "인용", "source": "출처"},
+                {"type": "image", "path": "runs/x/cover.png"},
+                {"type": "table", "rows": [["항목", "값"], ["a", "1"]]},
+                {"type": "divider"},
+            ]
+        )
+    )
+    problems = compare_readback(expected, reordered)
+    assert any(problem.startswith("sequence_mismatch:") for problem in problems)
+
+    missing_divider = dict(expected)
+    missing_divider["sequence"] = expected["sequence"][:-1]
+    problems = compare_readback(expected, missing_divider)
+    assert (
+        "sequence_mismatch:expected=text,heading,quotation,image,table,divider,"
+        "observed=text,heading,quotation,image,table" in problems
+    )
+
+    unobserved = dict(expected)
+    unobserved["visibility"] = ""
+    unobserved["category"] = ""
+    problems = compare_readback(expected, unobserved)
+    assert "visibility_mismatch" in problems
+    assert "category_mismatch" in problems
+
+    missing_visibility = dict(expected)
+    del missing_visibility["visibility"]
+    assert "visibility_mismatch" in compare_readback(expected, missing_visibility)

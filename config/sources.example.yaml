@@ -1,0 +1,14 @@
+sources:
+  - id: example-official
+    name: "Example official feed"
+    type: rss
+    url: "https://example.go.kr/rss.xml"
+    weight: 1.2
+    official: true
+  - id: example-press
+    name: "Example press page"
+    type: html
+    url: "https://example.com/news"
+    item_selector: "article h2 a"
+    weight: 1.0
+    official: false

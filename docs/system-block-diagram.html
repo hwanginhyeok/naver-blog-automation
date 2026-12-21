@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>네이버 블로그 자동화 — 시스템 블록도 (v0.1)</title>
+<style>
+  :root {
+    --ink: #1b2430; --muted: #5c6b7f; --line: #d7dfea; --bg: #f4f6fa;
+    --blue: #2563eb; --blue-soft: #eef4ff; --navy: #17263a;
+    --green: #157a52; --green-soft: #edf9f3; --grey-soft: #f1f3f7;
+    --amber: #a45b00;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; }
+  .page { max-width: 1680px; margin: 0 auto; padding: 28px 24px 40px; }
+  header.hero { display: flex; justify-content: space-between; gap: 24px; align-items: flex-end;
+    border-bottom: 2px solid var(--ink); padding-bottom: 14px; margin-bottom: 16px; }
+  .eyebrow { font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .14em; color: var(--blue); text-transform: uppercase; }
+  h1 { margin: 6px 0 6px; font-size: 27px; letter-spacing: -.02em; }
+  .sub { color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 960px; }
+  .meta { text-align: right; font-size: 12px; color: var(--muted); line-height: 1.6; white-space: nowrap; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 14px; font-size: 12px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; background: #fff;
+    border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .sw-blue { background: var(--blue-soft); border: 1.5px solid var(--blue); }
+  .sw-dark { background: var(--navy); }
+  .sw-green { background: var(--green-soft); border: 1.5px solid var(--green); }
+  .sw-grey { background: var(--grey-soft); border: 1.5px solid #94a3b8; }
+  .canvas { overflow-x: auto; padding-bottom: 8px; }
+  .diagram { min-width: 1540px; }
+
+  .cli-bar { display: flex; align-items: center; gap: 14px; background: #fff;
+    border: 1.5px solid var(--ink); border-radius: 12px; padding: 10px 16px; margin-bottom: 10px; }
+  .cli-bar .badge { font: 700 11px/1 ui-monospace, monospace; color: #fff; background: var(--ink);
+    padding: 6px 8px; border-radius: 6px; }
+  .cli-bar .name { font-weight: 700; font-size: 14px; }
+  .cli-bar .cmd { font: 12px/1.4 ui-monospace, monospace; color: var(--muted); overflow-wrap: anywhere; }
+
+  .flow { display: flex; align-items: stretch; gap: 0; margin-bottom: 12px; }
+  .stage { width: 158px; flex: 0 0 158px; border: 1.5px dashed #b7c5d9; border-radius: 12px;
+    background: #fbfcff; padding: 8px; display: flex; flex-direction: column; }
+  .stage-head { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: .02em;
+    margin: 1px 2px 7px; display: flex; justify-content: space-between; gap: 4px; }
+  .stage-head .num { color: #9aabc2; font-family: ui-monospace, monospace; }
+  .stage.green { background: #f7fcf9; border-color: #a9d8c3; }
+  .stage.hub-stage { background: #f6f8fb; border-color: #b3c0d1; }
+  .arrow { flex: 0 0 26px; display: flex; align-items: center; justify-content: center;
+    color: #8497ae; font-size: 18px; font-weight: 700; }
+  .node { flex: 1; background: #fff; border: 1.5px solid var(--blue); border-radius: 10px;
+    padding: 9px 9px 10px; box-shadow: 0 1px 0 rgba(23,38,58,.06); }
+  .node .id { font: 600 10.5px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--blue); margin-bottom: 4px; }
+  .node .title { font-size: 13.5px; font-weight: 700; line-height: 1.25; margin-bottom: 6px; }
+  .node ul { margin: 0; padding: 0 0 0 13px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  .node li { margin: 0 0 2px; }
+  .node.hub { background: var(--navy); border-color: var(--navy); }
+  .node.hub .id { color: #8fc2ff; }
+  .node.hub .title { color: #fff; }
+  .node.hub ul { color: #c6d4e6; }
+  .node.green { border-color: var(--green); background: var(--green-soft); }
+  .node.green .id { color: var(--green); }
+  .node .modline { margin-top: 7px; padding-top: 6px; border-top: 1px solid #e3e9f2;
+    font: 10.5px/1.3 ui-monospace, monospace; color: #7a8aa0; }
+  .node.hub .modline { border-top-color: #33475f; color: #9fb3cc; }
+  .node.green .modline { border-top-color: #cfe8dc; }
+
+  .ext-row { display: flex; flex-wrap: wrap; gap: 10px; background: #fbfaf5;
+    border: 1.5px solid #e7dcc3; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+  .ext-label { flex: 0 0 100%; font-size: 11px; font-weight: 700; color: #8a6a28;
+    letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
+  .ext-node { flex: 1 1 200px; border: 1.5px dashed #cdb98c; border-radius: 9px; background: #fffdf7;
+    padding: 8px 10px; }
+  .ext-node .en { font-weight: 700; font-size: 12.5px; margin-bottom: 3px; }
+  .ext-node .es { font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+  .layer { border: 1.5px dashed #9aa7b7; border-radius: 12px; background: #f2f4f8;
+    padding: 10px 12px 12px; }
+  .layer-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    margin: 0 2px 8px; }
+  .layer-head .t { font-size: 12px; font-weight: 700; color: #3c4b5f; letter-spacing: .02em; }
+  .layer-head .n { font-size: 11px; color: var(--muted); }
+  .layer-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .layer-grid .node { border-color: #8794a7; background: #fff; }
+  .layer-grid .node .id { color: #4e5f76; }
+
+  footer.notes { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px;
+    font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+  footer.notes b { color: var(--ink); }
+  .pill { display: inline-block; background: #fff; border: 1px solid var(--line);
+    border-radius: 6px; padding: 1px 6px; font: 10.5px ui-monospace, monospace; color: #3f4d61; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Naver Blog Automation · System Block Diagram· v0.1</div>
+      <h1>네이버 블로그 자동화 — 전체 시스템 블록도</h1>
+      <div class="sub">공식·언론 소스 수집부터 선별, 한국어 초안 생성, 검증·계산기, 표지, 운영자 승인,
+        SmartEditor 블록 조판, 발행(기본 비공개), 발행 글 되읽기까지. 블록 <b>id</b>는
+        <span class="pill">src/naver_blog_automation/</span> 모듈과 1:1로 대응한다.</div>
+    </div>
+    <div class="meta">문서: docs/architecture.md<br>기준: v0.1 공개 키트<br>블록 14개 · 단계 9개</div>
+  </header>
+
+  <div class="legend">
+    <span><i class="swatch sw-blue"></i>처리 블록</span>
+    <span><i class="swatch sw-dark"></i>승인 게이트(중단점)</span>
+    <span><i class="swatch sw-green"></i>발행·외부 부작용</span>
+    <span><i class="swatch sw-grey"></i>상태·운영 공통 계층</span>
+    <span><i class="swatch sw-grey" style="border-style:dashed"></i>외부 서비스</span>
+  </div>
+
+  <div class="canvas">
+    <div class="diagram">
+      <div class="cli-bar" data-block="cli">
+        <span class="badge">CLI</span>
+        <span class="name">naver-blog · 실행 오케스트레이션</span>
+        <span class="cmd">init · doctor · collect · rank · draft · check · preview · review · approve · reject · publish [--rehearse] · verify · run · status · stats</span>
+      </div>
+
+      <div class="flow">
+        <div class="stage">
+          <div class="stage-head"><span>1 수집</span><span class="num">01</span></div>
+          <div class="node" data-block="collectors">
+            <div class="id">collectors</div>
+            <div class="title">소스 수집</div>
+            <ul>
+              <li>소스 레지스트리(RSS·HTML)</li>
+              <li>공식 도메인 허용목록</li>
+              <li>URL 정규화·중복 제거</li>
+            </ul>
+            <div class="modline">collectors.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage">
+          <div class="stage-head"><span>2 선별</span><span class="num">02</span></div>
+          <div class="node" data-block="topics">
+            <div class="id">topics</div>
+            <div class="title">토픽 선별·일정</div>
+            <ul>
+              <li>관련도·최신성·출처 가중 점수</li>
+              <li>off-audience 제외</li>
+              <li>기존 글 커버리지 제외</li>
+              <li>초안 요일(월·수·금)</li>
+            </ul>
+            <div class="modline">topics.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage">
+          <div class="stage-head"><span>3 생성</span><span class="num">03</span></div>
+          <div class="node" data-block="content">
+            <div class="id">content</div>
+            <div class="title">초안 생성</div>
+            <ul>
+              <li>프롬프트 템플릿 + 지식 발췌</li>
+              <li>LLM 호출·JSON 스키마 검증</li>
+              <li>고정 포맷 한국어 초안</li>
+            </ul>
+            <div class="modline">content.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage">
+          <div class="stage-head"><span>4 검증</span><span class="num">04</span></div>
+          <div class="node" data-block="verify">
+            <div class="id">verify</div>
+            <div class="title">검증·계산기</div>
+            <ul>
+              <li>스키마·금지표현·공식 URL</li>
+              <li>결정론적 계산기 훅</li>
+              <li>실패 시 held(보류)</li>
+            </ul>
+            <div class="modline">verify.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage">
+          <div class="stage-head"><span>5 미디어</span><span class="num">05</span></div>
+          <div class="node" data-block="media">
+            <div class="id">media</div>
+            <div class="title">미디어·미리보기</div>
+            <ul>
+              <li>표지·미리보기 HTML→PNG</li>
+              <li>Playwright 스크린샷</li>
+              <li>AI 이미지 인터페이스(v0.1 미구현)</li>
+            </ul>
+            <div class="modline">media.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage hub-stage">
+          <div class="stage-head"><span>6 승인</span><span class="num">06</span></div>
+          <div class="node hub" data-block="gate">
+            <div class="id">gate</div>
+            <div class="title">승인 게이트</div>
+            <ul>
+              <li>digest 바인딩(초안 해시)</li>
+              <li>운영자 승인·반려</li>
+              <li>승인 없이 발행 불가</li>
+            </ul>
+            <div class="modline">gate.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage">
+          <div class="stage-head"><span>7 조판</span><span class="num">07</span></div>
+          <div class="node" data-block="compose">
+            <div class="id">compose</div>
+            <div class="title">SmartEditor 조판</div>
+            <ul>
+              <li>Canonical Post → 블록 계획</li>
+              <li>제목·문단·소제목·인용·표·이미지</li>
+              <li>미리보기 HTML · HTML 붙여넣기 금지</li>
+            </ul>
+            <div class="modline">compose.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage green">
+          <div class="stage-head"><span>8 발행</span><span class="num">08</span></div>
+          <div class="node green" data-block="publish">
+            <div class="id">publish</div>
+            <div class="title">브라우저 발행 · CDP</div>
+            <ul>
+              <li>대상 블로그 가드·로그인 확인</li>
+              <li>블록별 입력 + 편집기 되읽기 비교</li>
+              <li>발행(기본 비공개) · 자동 재시도 금지</li>
+              <li>--rehearse는 저장·발행 없음</li>
+            </ul>
+            <div class="modline">publish.py</div>
+          </div>
+        </div>
+        <div class="arrow">→</div>
+        <div class="stage green">
+          <div class="stage-head"><span>9 되읽기</span><span class="num">09</span></div>
+          <div class="node green" data-block="outcome">
+            <div class="id">outcome</div>
+            <div class="title">발행 결과 검증</div>
+            <ul>
+              <li>발행 URL 재조회</li>
+              <li>공개=비로그인 / 비공개=로그인 세션</li>
+              <li>제목·문단·이미지·태그·공개범위</li>
+              <li>영수증 JSON + 스크린샷 저장</li>
+            </ul>
+            <div class="modline">outcome.py</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ext-row">
+        <div class="ext-label">외부 서비스 · 자원 (External)</div>
+        <div class="ext-node">
+          <div class="en">공식·언론·일정 소스</div>
+          <div class="es">정부·기관 RSS/HTML, 언론 피드, 일정 캘린더. 허용목록과 중복 제거로만 수집(읽기).</div>
+        </div>
+        <div class="ext-node">
+          <div class="en">LLM API (OpenRouter 호환)</div>
+          <div class="es">OpenAI 호환 Chat Completions. 모델·키는 환경변수로만 주입. 초안 JSON 스키마 검증.</div>
+        </div>
+        <div class="ext-node">
+          <div class="en">Naver Blog · SmartEditor ONE</div>
+          <div class="es">전용 Chrome 프로필 + CDP(127.0.0.1). 로그인은 운영자가 수동 1회. 비밀번호는 저장하지 않음.</div>
+        </div>
+        <div class="ext-node">
+          <div class="en">알림 웹훅 (선택)</div>
+          <div class="es">stdout 기본, 웹훅 URL 설정 시 POST. 초안 본문·비밀값은 기본 미전송.</div>
+        </div>
+      </div>
+
+      <div class="layer">
+        <div class="layer-head">
+          <span class="t">상태 · 스케줄 · 알림 · 운영 — 공통 계층 (cross-cutting)</span>
+          <span class="n">모든 단계가 읽고 쓴다 · 단일 인스턴스 잠금 · 실패 시 멈춤(fail closed)</span>
+        </div>
+        <div class="layer-grid">
+          <div class="node" data-block="state">
+            <div class="id">state</div>
+            <div class="title">상태 저장소</div>
+            <ul>
+              <li>SQLite(WAL): items·topics·drafts·approvals·attempts·outcomes</li>
+              <li>outbox·JSONL 실행 로그</li>
+              <li>스키마 버전·마이그레이션</li>
+            </ul>
+            <div class="modline">state.py · state.db</div>
+          </div>
+          <div class="node" data-block="schedule">
+            <div class="id">schedule</div>
+            <div class="title">스케줄러</div>
+            <ul>
+              <li>launchd plist / cron 예제</li>
+              <li>KST 기준 수집·초안 요일</li>
+              <li><span class="pill">naver-blog run</span> 호출</li>
+            </ul>
+            <div class="modline">schedule.py · scripts/schedule/</div>
+          </div>
+          <div class="node" data-block="notify">
+            <div class="id">notify</div>
+            <div class="title">알림</div>
+            <ul>
+              <li>이벤트: 초안 준비·검증 실패·발행·불일치·실행 오류</li>
+              <li>stdout 기본 / 선택 웹훅</li>
+              <li>비밀값·본문 미전송(설정 시만)</li>
+            </ul>
+            <div class="modline">notify.py</div>
+          </div>
+          <div class="node" data-block="ops">
+            <div class="id">ops</div>
+            <div class="title">진단·통계</div>
+            <ul>
+              <li>doctor: 설정·키 존재·상태 경로·CDP·대상 블로그·로그인</li>
+              <li>stats: 발행·검증·소스 집계</li>
+              <li>값 자체는 출력하지 않음</li>
+            </ul>
+            <div class="modline">ops.py</div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="notes">
+        <span><b>기본값</b> 수집·초안·발행 모두 dry-run 가능, 발행 공개범위 <span class="pill">private</span>.</span>
+        <span><b>중단점</b> 승인 게이트는 초안 digest에 묶이며, 초안이 바뀌면 승인 무효.</span>
+        <span><b>발행 실패</b> 발행 클릭 후 오류는 <span class="pill">unknown</span> — 글 생성 가능성이 있어 자동 재시도 금지, 운영자 확인.</span>
+        <span><b>산출물</b> <span class="pill">state.db</span> · <span class="pill">runs/&lt;run_id&gt;/</span> · <span class="pill">receipts/&lt;post_id&gt;/</span> · <span class="pill">posts/&lt;post_id&gt;/draft.json</span>.</span>
+      </footer>
+    </div>
+  </div>
+</div>
+</body>
+</html>

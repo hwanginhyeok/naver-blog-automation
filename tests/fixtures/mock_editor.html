@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>Mock SmartEditor ONE</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: #fff; color: #111; }
+    .se-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .se-toolbar button { padding: 4px 8px; }
+    .se-documentTitle { border: 1px solid #ccc; padding: 8px; margin-bottom: 8px; min-height: 32px; }
+    .se-wysiwyg-area { border: 1px solid #ccc; padding: 8px; min-height: 200px; }
+    .se-text-paragraph { min-height: 22px; }
+    .se-placeholder { color: #888; font-size: 14px; pointer-events: none; }
+    .se-sectionTitle { font-size: 1.3em; font-weight: 700; min-height: 28px; margin: 8px 0; }
+    .se-component { margin: 8px 0; }
+    .se-component.se-quotation { border-left: 3px solid #333; padding-left: 10px; }
+    .se-component.se-quotation[data-style="corner"] { border-left: none; border: 1px solid #333; border-radius: 8px; padding: 8px; }
+    .se-quotation-text { min-height: 22px; }
+    .se-quotation-source { display: block; margin-top: 4px; }
+    .se-component.se-table table { border-collapse: collapse; }
+    .se-component.se-table td { border: 1px solid #aaa; min-width: 60px; min-height: 20px; padding: 2px 4px; }
+    .se-component.se-image img { max-width: 240px; display: block; }
+    .se-divider hr { border: none; border-top: 1px solid #999; margin: 12px 0; }
+    .se-tag-area { margin-top: 12px; border: 1px solid #ccc; padding: 6px; }
+    .se-tag { display: inline-block; margin-right: 6px; padding: 2px 6px; background: #eef; border-radius: 10px; }
+    .se-controls { margin-top: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .se-popup-alert-confirm, .se-popup-restore { border: 2px solid #333; padding: 10px; margin: 10px 0; background: #fffbe0; }
+    [hidden] { display: none !important; }
+    #published-result { margin-top: 8px; color: #064; }
+    #publish-error { margin-top: 8px; color: #a00; }
+    .login-form { border: 2px solid #a00; padding: 10px; margin-bottom: 10px; }
+  </style>
+</head>
+<body data-blog-id="demo-blog">
+  <div id="login-host"></div>
+  <div class="se-help-panel" hidden><button class="se-close" type="button">닫기</button>도움말</div>
+
+  <div class="se-documentTitle">
+    <div class="se-text-paragraph" contenteditable="true" data-role="title"></div>
+  </div>
+
+  <div class="se-toolbar">
+    <button type="button" data-toolbar="heading">소제목</button>
+    <button type="button" data-toolbar="quotation">인용</button>
+    <button type="button" data-toolbar="image">사진</button>
+    <button type="button" data-toolbar="table">표</button>
+    <button type="button" data-toolbar="divider">구분선</button>
+    <button type="button" data-role="save-draft">임시저장</button>
+  </div>
+  <div class="se-quotation-style-list" hidden>
+    <button type="button" data-style="line">인용 줄</button>
+    <button type="button" data-style="corner">인용 코너</button>
+  </div>
+  <div class="se-table-size-list" hidden></div>
+  <input type="file" data-role="image-upload" accept="image/*" hidden>
+
+  <div class="se-wysiwyg-area">
+    <div class="se-component se-text">
+      <div class="se-text-paragraph" contenteditable="true"></div>
+    </div>
+    <div class="se-placeholder">내용을 입력하세요</div>
+  </div>
+
+  <div class="se-tag-area">
+    <span id="tag-item-0" class="se-tag">#첫글</span>
+    <input data-role="tag-input" class="se-tag-input" type="text" placeholder="태그 입력">
+  </div>
+
+  <div class="se-controls">
+    <label>카테고리
+      <select data-role="category">
+        <option value="정책">정책</option>
+        <option value="경제">경제</option>
+        <option value="IT">IT</option>
+        <option value="생활">생활</option>
+        <option value="일반">일반</option>
+      </select>
+    </label>
+    <label>공개범위
+      <select data-role="visibility">
+        <option value="private">비공개</option>
+        <option value="public">공개</option>
+      </select>
+    </label>
+    <button type="button" data-click-area="tpb*i.publish">발행</button>
+  </div>
+
+  <div class="se-popup-alert-confirm" hidden>
+    <p>비공개 글을 공개로 전환합니다 (confirmPublishPrivateToOpen). 계속할까요?</p>
+    <button type="button" class="se-popup-button-confirm">확인</button>
+  </div>
+  <div class="se-popup-restore" hidden>
+    <p>임시저장한 내용을 불러올까요?</p>
+    <button type="button" class="se-popup-button-cancel">취소</button>
+  </div>
+
+  <div id="publish-error" data-publish-error="" hidden></div>
+  <div id="published-result" data-published-url=""></div>
+
+  <script>
+  (function () {
+    "use strict";
+    var params = new URLSearchParams(window.location.search);
+    var blogId = params.get("blog_id") || "demo-blog";
+    document.body.dataset.blogId = blogId;
+
+    var mock = {
+      saveClicks: 0,
+      publishClicks: 0,
+      confirmClicks: 0,
+      restoreCancelClicks: 0,
+      insertTextCalls: 0
+    };
+    window.__mock = mock;
+    function syncMock() {
+      document.body.dataset.saveClicks = String(mock.saveClicks);
+      document.body.dataset.publishClicks = String(mock.publishClicks);
+      document.body.dataset.confirmClicks = String(mock.confirmClicks);
+    }
+    syncMock();
+
+    var wy = document.querySelector(".se-wysiwyg-area");
+    var placeholder = document.querySelector(".se-placeholder");
+    var quoteList = document.querySelector(".se-quotation-style-list");
+    var tableList = document.querySelector(".se-table-size-list");
+    var tagInput = document.querySelector('[data-role="tag-input"]');
+    var nextTagId = 1;
+
+    function updatePlaceholder() {
+      var text = wy.innerText.replace(/\s+/g, "");
+      placeholder.hidden = text.length > 0;
+    }
+
+    function focusEnd(el) {
+      el.focus();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    function isEmojiStart(text) {
+      try {
+        var m = text.match(/^(?:\p{Extended_Pictographic})(?:\uFE0F|\u200D\p{Extended_Pictographic})*/u);
+        return m ? m[0] : "";
+      } catch (e) {
+        return "";
+      }
+    }
+
+    function insertAtCaret(el, text) {
+      var sel = window.getSelection();
+      if (sel && sel.rangeCount && el.contains(sel.anchorNode)) {
+        var range = sel.getRangeAt(0);
+        range.deleteContents();
+        var node = document.createTextNode(text);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        el.appendChild(document.createTextNode(text));
+      }
+      updatePlaceholder();
+    }
+
+    function removeLastChar(el) {
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      var last = null;
+      var node;
+      while ((node = walker.nextNode())) {
+        if (node.nodeValue.length > 0) { last = node; }
+      }
+      if (!last) { return; }
+      var chars = Array.from(last.nodeValue);
+      chars.pop();
+      last.nodeValue = chars.join("");
+    }
+
+    function lastEditableOnPage() {
+      if (document.activeElement && document.activeElement.isContentEditable) {
+        return document.activeElement;
+      }
+      return null;
+    }
+
+    // insertText quirks: \n dropped, leading emoji truncates, immediate Enter cuts tail.
+    document.addEventListener("beforeinput", function (event) {
+      var target = event.target;
+      if (!target || !target.isContentEditable) { return; }
+      if (event.inputType !== "insertText") { return; }
+      event.preventDefault();
+      mock.insertTextCalls += 1;
+      var text = String(event.data || "");
+      text = text.replace(/[\r\n]+/g, "");
+      var emoji = isEmojiStart(text);
+      if (emoji && text.length > emoji.length) {
+        text = emoji;
+      }
+      if (!text) { return; }
+      insertAtCaret(target, text);
+      target._pendingInsert = true;
+    });
+
+    function newTextComponent() {
+      var comp = document.createElement("div");
+      comp.className = "se-component se-text";
+      var para = document.createElement("div");
+      para.className = "se-text-paragraph";
+      para.contentEditable = "true";
+      comp.appendChild(para);
+      return comp;
+    }
+
+    function appendTrailingText() {
+      var comp = newTextComponent();
+      wy.appendChild(comp);
+      var para = comp.querySelector(".se-text-paragraph");
+      focusEnd(para);
+      return para;
+    }
+
+    function takeTrailingEmpty() {
+      var comps = wy.querySelectorAll(":scope > .se-component");
+      if (!comps.length) { return null; }
+      var last = comps[comps.length - 1];
+      if (!last.classList.contains("se-text")) { return null; }
+      var para = last.querySelector(".se-text-paragraph");
+      if (!para || para.innerText.replace(/\s+/g, "").length !== 0) { return null; }
+      last.remove();
+      return para;
+    }
+
+    function findNextComponent(comp) {
+      var node = comp.nextElementSibling;
+      while (node) {
+        if (node.classList && node.classList.contains("se-component")) { return node; }
+        node = node.nextElementSibling;
+      }
+      return null;
+    }
+
+    function handleEnter(target) {
+      if (target.classList.contains("se-text-paragraph") && target.closest(".se-documentTitle")) {
+        var first = wy.querySelector(".se-text-paragraph");
+        if (first) { focusEnd(first); }
+        return;
+      }
+      var comp = target.closest(".se-component");
+      var next = comp ? findNextComponent(comp) : null;
+      if (next && next.classList.contains("se-text")) {
+        focusEnd(next.querySelector(".se-text-paragraph"));
+        return;
+      }
+      var newComp = newTextComponent();
+      if (comp && comp.parentNode === wy) {
+        wy.insertBefore(newComp, comp.nextSibling);
+      } else {
+        wy.appendChild(newComp);
+      }
+      focusEnd(newComp.querySelector(".se-text-paragraph"));
+    }
+
+    document.addEventListener("keydown", function (event) {
+      var target = event.target;
+      if (!target || !target.isContentEditable) { return; }
+      if (event.key === "End") {
+        target._pendingInsert = false;
+        return;
+      }
+      if (event.key === "Enter" && event.shiftKey) {
+        event.preventDefault();
+        var sel = window.getSelection();
+        if (sel && sel.rangeCount && target.contains(sel.anchorNode)) {
+          var range = sel.getRangeAt(0);
+          range.deleteContents();
+          var br = document.createElement("br");
+          range.insertNode(br);
+          var after = document.createTextNode("\u200b");
+          range.setStartAfter(br);
+          range.insertNode(after);
+          range.setStartAfter(after);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } else {
+          target.appendChild(document.createElement("br"));
+        }
+        target._pendingInsert = false;
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (target._pendingInsert) {
+          removeLastChar(target);
+          target._pendingInsert = false;
+        }
+        handleEnter(target);
+        updatePlaceholder();
+      }
+    });
+
+    // Toolbar: heading
+    document.querySelector('[data-toolbar="heading"]').addEventListener("click", function () {
+      takeTrailingEmpty();
+      var comp = document.createElement("div");
+      comp.className = "se-component se-heading";
+      var title = document.createElement("div");
+      title.className = "se-sectionTitle";
+      title.contentEditable = "true";
+      comp.appendChild(title);
+      wy.appendChild(comp);
+      focusEnd(title);
+    });
+
+    // Toolbar: quotation
+    document.querySelector('[data-toolbar="quotation"]').addEventListener("click", function () {
+      tableList.hidden = true;
+      quoteList.hidden = !quoteList.hidden;
+    });
+
+    quoteList.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-style]");
+      if (!button) { return; }
+      quoteList.hidden = true;
+      takeTrailingEmpty();
+      var comp = document.createElement("div");
+      comp.className = "se-component se-quotation";
+      comp.dataset.style = button.dataset.style;
+      var text = document.createElement("div");
+      text.className = "se-quotation-text";
+      text.contentEditable = "true";
+      var source = document.createElement("input");
+      source.className = "se-quotation-source";
+      source.type = "text";
+      source.placeholder = "출처";
+      comp.appendChild(text);
+      comp.appendChild(source);
+      wy.appendChild(comp);
+      focusEnd(text);
+    });
+
+    // Toolbar: image
+    var imageInput = document.querySelector('[data-role="image-upload"]');
+    imageInput.addEventListener("change", function () {
+      var file = imageInput.files && imageInput.files[0];
+      if (!file) { return; }
+      takeTrailingEmpty();
+      var comp = document.createElement("div");
+      comp.className = "se-component se-image";
+      comp.dataset.source = file.name;
+      var img = document.createElement("img");
+      img.alt = file.name;
+      img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+      comp.appendChild(img);
+      wy.appendChild(comp);
+      imageInput.value = "";
+      appendTrailingText();
+      updatePlaceholder();
+    });
+
+    // Toolbar: table
+    var tableButton = document.querySelector('[data-toolbar="table"]');
+    (function buildTableSizes() {
+      for (var r = 1; r <= 5; r += 1) {
+        for (var c = 1; c <= 5; c += 1) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.dataset.rows = String(r);
+          b.dataset.cols = String(c);
+          b.textContent = r + "x" + c;
+          tableList.appendChild(b);
+        }
+      }
+    })();
+    tableButton.addEventListener("click", function () {
+      quoteList.hidden = true;
+      tableList.hidden = !tableList.hidden;
+    });
+    tableList.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-rows]");
+      if (!button) { return; }
+      tableList.hidden = true;
+      var rows = parseInt(button.dataset.rows, 10);
+      var cols = parseInt(button.dataset.cols, 10);
+      takeTrailingEmpty();
+      var comp = document.createElement("div");
+      comp.className = "se-component se-table";
+      var table = document.createElement("table");
+      table.className = "se-table";
+      var tbody = document.createElement("tbody");
+      for (var i = 0; i < rows; i += 1) {
+        var tr = document.createElement("tr");
+        for (var j = 0; j < cols; j += 1) {
+          var td = document.createElement("td");
+          td.className = "se-table-cell";
+          td.contentEditable = "true";
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      comp.appendChild(table);
+      wy.appendChild(comp);
+      appendTrailingText();
+      updatePlaceholder();
+    });
+
+    // Toolbar: divider
+    document.querySelector('[data-toolbar="divider"]').addEventListener("click", function () {
+      takeTrailingEmpty();
+      var comp = document.createElement("div");
+      comp.className = "se-component se-divider";
+      comp.innerHTML = "<hr>";
+      wy.appendChild(comp);
+      appendTrailingText();
+      updatePlaceholder();
+    });
+
+    // Tags: clear by Backspace when empty, Enter adds a chip.
+    tagInput.addEventListener("keydown", function (event) {
+      if (event.key === "Backspace" && tagInput.value === "") {
+        var chips = document.querySelectorAll('span[id^="tag-item-"]');
+        if (chips.length) {
+          chips[chips.length - 1].remove();
+          event.preventDefault();
+        }
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        var value = tagInput.value.trim().replace(/^#/, "");
+        if (!value) { return; }
+        var chip = document.createElement("span");
+        chip.id = "tag-item-" + nextTagId;
+        nextTagId += 1;
+        chip.className = "se-tag";
+        chip.textContent = "#" + value;
+        tagInput.parentNode.insertBefore(chip, tagInput);
+        tagInput.value = "";
+      }
+    });
+
+    // Visibility / category / publish popup
+    var visibility = document.querySelector('[data-role="visibility"]');
+    var confirmPopup = document.querySelector(".se-popup-alert-confirm");
+    var confirmButton = confirmPopup.querySelector(".se-popup-button-confirm");
+    var lastVisibility = visibility.value;
+    visibility.addEventListener("change", function () {
+      if (visibility.value === "public" && lastVisibility !== "public") {
+        confirmPopup.hidden = false;
+      }
+      lastVisibility = visibility.value;
+    });
+    confirmButton.addEventListener("click", function () {
+      mock.confirmClicks += 1;
+      syncMock();
+      confirmPopup.hidden = true;
+    });
+
+    var saveButton = document.querySelector('[data-role="save-draft"]');
+    saveButton.addEventListener("click", function () {
+      mock.saveClicks += 1;
+      syncMock();
+    });
+
+    var published = document.getElementById("published-result");
+    var publishError = document.getElementById("publish-error");
+    var publishButton = document.querySelector('[data-click-area="tpb*i.publish"]');
+    publishButton.addEventListener("click", function () {
+      mock.publishClicks += 1;
+      syncMock();
+      if (params.get("fail_after_publish") === "1") {
+        publishError.hidden = false;
+        publishError.dataset.publishError = "simulated failure after publish click";
+        publishError.textContent = "simulated failure after publish click";
+        return;
+      }
+      if (visibility.value === "public" && !confirmPopup.hidden) {
+        confirmPopup.hidden = false;
+        return;
+      }
+      var url = "https://blog.naver.com/" + blogId + "/100000000001";
+      published.dataset.publishedUrl = url;
+      published.textContent = url;
+    });
+
+    // Restore prompt: cancel discards the temporary draft.
+    var restorePopup = document.querySelector(".se-popup-restore");
+    var restoreCancel = restorePopup.querySelector(".se-popup-button-cancel");
+    restoreCancel.addEventListener("click", function () {
+      mock.restoreCancelClicks += 1;
+      restorePopup.hidden = true;
+    });
+    if (params.get("restore") === "1") {
+      restorePopup.hidden = false;
+    }
+
+    if (params.get("login_required") === "1" || params.get("logged_out") === "1" || params.get("login") === "1") {
+      var loginHost = document.getElementById("login-host");
+      loginHost.innerHTML = '<form class="login-form" action="/login"><label>비밀번호 <input type="password" name="pw"></label></form>';
+    }
+
+    updatePlaceholder();
+    focusEnd(document.querySelector(".se-documentTitle .se-text-paragraph"));
+  })();
+  </script>
+</body>
+</html>

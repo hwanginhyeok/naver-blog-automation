@@ -1,0 +1,397 @@
+# Architecture — Naver Blog Automation Kit (v0.1)
+
+This document is the build contract for the public kit. The canonical picture is
+`docs/system-block-diagram.html`; every block id there maps 1:1 to a module in
+`src/naver_blog_automation/` and is checked by `scripts/check_blocks.py`.
+
+## 1. Purpose
+
+A local-first pipeline for a Naver Blog run by one operator:
+
+1. collect official and press sources (RSS/Atom/HTML) on a schedule,
+2. rank topics and pick at most one eligible topic per draft day,
+3. generate a Korean post draft with an LLM (OpenAI-compatible API),
+4. verify the draft with deterministic checks and calculator hooks,
+5. render cover / preview images,
+6. hold the post at a human approval gate bound to the exact draft digest,
+7. compose the approved post block-by-block into Naver SmartEditor ONE through
+   the operator's dedicated Chrome profile (CDP),
+8. publish (default: private) and read the post back to verify what is live,
+9. record state, receipts and notifications.
+
+The kit never stores Naver credentials: the operator signs in once in a
+dedicated Chrome profile. Every stage is idempotent, fail-closed and has a
+dry-run path. Nothing publishes without an explicit approval bound to the
+exact digest.
+
+## 2. Blocks
+
+| id | 모듈 | 책임 | 읽기 | 쓰기 / 외부 |
+|---|---|---|---|---|
+| `cli` | `cli.py` | `naver-blog` 명령 디스패치, `run` 오케스트레이션, 잠금 | config, state | stdout, exit code |
+| `collectors` | `collectors.py` | 소스 레지스트리 로드, RSS/HTML 수집, 공식 도메인 허용목록, URL 정규화·중복 제거 | `config/sources.yaml` | `items`, HTTP(읽기) |
+| `topics` | `topics.py` | 점수화(관련도·최신성·출처 가중치), `off_audience` 제외, 기존 글 커버리지 제외, 초안 요일 선택 | `items`, `posts/*` | `topics` |
+| `content` | `content.py` | 프롬프트 템플릿, OpenAI 호환 Chat Completions 호출, JSON 스키마 검증, 한국어 고정 포맷 초안 | `topics`, `knowledge/*` | `drafts`, OpenRouter |
+| `verify` | `verify.py` | 스키마·금지 표현·공식 URL·수치 검증, 결정론적 계산기 훅 | `drafts`, `knowledge/*` | `verifications` |
+| `media` | `media.py` | Jinja2 HTML 템플릿 → Playwright 스크린샷(PNG) 표지·미리보기, AI 이미지 백엔드 인터페이스(v0.1 미구현) | `drafts` | `runs/<id>/media/*` |
+| `compose` | `compose.py` | Canonical Post → SmartEditor 블록 계획과 승인용 미리보기 HTML | `drafts` | `compose_plans` |
+| `gate` | `gate.py` | digest 생성, 승인/반려/보류 상태 전이, 승인 토큰을 digest에 바인딩 | `drafts`, `verifications` | `approvals` |
+| `publish` | `publish.py` | 대상 가드, 로그인 확인, SmartEditor 블록 조판, 편집기 되읽기 비교, 발행(기본 비공개), 재시도 금지 | `approvals`, `compose_plans`, Chrome CDP | `publish_attempts`, Chrome CDP |
+| `outcome` | `outcome.py` | 발행 URL 되읽기: 공개 글은 비로그인 조회, 비공개 글은 로그인 세션 조회, 스크린샷·영수증 저장 | `publish_attempts` | `outcomes`, `receipts/*` |
+| `state` | `state.py` | SQLite(WAL) 스키마·마이그레이션, 단일 인스턴스 잠금, JSONL 실행 로그 | config | `state.db`, `runs/*.jsonl` |
+| `schedule` | `schedule.py` | launchd plist / cron 예제 생성, KST 스케줄, `run` 호출 | config | `scripts/`, 안내 출력 |
+| `notify` | `notify.py` | 이벤트 알림: stdout 기본, 선택적 웹훅 POST, 비밀값·본문 미전송 | config | stdout, 웹훅 |
+| `ops` | `ops.py` | `doctor`(설정·환경변수 존재·상태 디렉터리·CDP·대상 블로그·로그인), `stats` | config, state | stdout |
+
+Block id ↔ module file parity is enforced by `scripts/check_blocks.py`.
+
+## 3. Data flow and state
+
+Home directory: `NAVER_BLOG_HOME` (default `~/.naver-blog-automation`).
+
+```
+config/config.yaml        # user config (not secret)
+config/sources.yaml       # source registry
+knowledge/*.md            # short reference excerpts (optional)
+state.db                  # SQLite WAL
+runs/<run_id>/            # media, previews, compose plans
+posts/<post_id>/draft.json
+receipts/<post_id>/<ts>.json + .png
+runs/runs.jsonl           # one JSON object per stage run
+run.lock                  # single-instance lock
+```
+
+SQLite tables (schema version 1):
+
+- `items(item_id PK, source_id, url, canonical_url, title, summary, published_at, fetched_at, content_hash)`
+- `topics(topic_id PK, item_id, day, title, score, topic_class, reasons_json, status, created_at)`
+- `drafts(post_id PK, topic_id, digest, title, status, path, created_at, updated_at)`
+- `verifications(post_id PK, passed INTEGER, reasons_json, checked_at)`
+- `compose_plans(post_id PK, digest, path, created_at)`
+- `approvals(post_id PK, digest, status, note, decided_at)`
+- `publish_attempts(attempt_id PK, post_id, digest, visibility, status, target_url, error, started_at, finished_at)`
+- `outcomes(post_id PK, attempt_id, status, observed_json, receipt_path, checked_at)`
+- `runs(run_id PK, stage, started_at, finished_at, status, info_json)`
+
+Identifiers:
+
+- `item_id` = first 16 hex of SHA-256 of the canonical URL.
+- `topic_id` = first 16 hex of SHA-256 of `item_id + "\n" + title`.
+- `post_id` = `<YYYY-MM-DD>-<slug>-<hash4>`.
+- `digest` = SHA-256 of the canonical draft JSON (sorted keys, UTF-8, compact):
+  `title, category, tags, visibility, blocks, media` (media by SHA-256 of bytes).
+
+State machines:
+
+- draft: `needs_review` → `approved` | `rejected` | `held`
+- verification failure sets `held`; a changed draft invalidates approvals.
+- publish attempt: `started` → `published` | `failed` | `unknown`.
+  Any exception after the final publish click marks `unknown`; **no automatic
+  retry**. Reconcile by checking the blog / URL and recording the outcome.
+- outcome: `verified` | `mismatch` | `unverified`.
+
+## 4. Contracts
+
+### 4.1 Canonical Post JSON
+
+```json
+{
+  "post_id": "2026-01-05-example-topic-1a2b",
+  "title": "제목",
+  "category": "카테고리",
+  "tags": ["태그1", "태그2"],
+  "visibility": "private",
+  "blocks": [
+    {"type": "text", "text": "한 줄 또는 문단"},
+    {"type": "heading", "text": "소제목"},
+    {"type": "quotation", "style": "line", "text": "인용", "source": "출처"},
+    {"type": "image", "path": "runs/<run_id>/media/cover.png", "alt": "", "caption": ""},
+    {"type": "table", "rows": [["항목", "값"], ["a", "1"]]},
+    {"type": "divider"},
+    {"type": "link_card", "url": "https://example.go.kr/..."}
+  ],
+  "sources": [{"title": "출처 제목", "url": "https://example.go.kr/..."}]
+}
+```
+
+Rules: only the block types above; `link_card` is interface-only in v0.1 and
+the publisher refuses it by name (`unsupported_block:link_card`). Table ≤ 5
+columns and rectangular. Headings use one level only. A text block has no
+embedded `\n`; multi-line display is expressed as separate text blocks (the
+publisher inserts soft breaks only when explicitly planned). Any unsupported or
+shape-invalid block is refused with a named reason, never degraded.
+
+Optional verification field: `"calc_refs": {"<calculator_name>": <number>}`.
+`verify.check_post` runs each registered calculator (`CALCULATORS`, zero-arg
+deterministic callables) and compares the numeric result to the referenced
+value (equal at 6 decimals); unknown names or mismatches fail the check.
+
+### 4.2 Config
+
+`config/config.yaml` (see `config/example.yaml`):
+
+```yaml
+blog_id: your-naver-blog-id
+cdp_endpoint: "http://127.0.0.1:9222"
+model: "your/openrouter-model-id"
+draft_weekdays: [0, 2, 4]        # 0 = Monday (KST)
+min_score: 30
+official_suffixes: [".go.kr", ".korea.kr"]
+official_hosts: ["korea.kr"]
+visibility: private              # publish default; never silently public
+knowledge_dir: "knowledge"
+media:
+  width: 1200
+  height: 630
+```
+
+Environment (`.env`, never committed):
+
+- `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`)
+- `NAVER_BLOG_ID`, `NAVER_CDP_ENDPOINT`
+- `NAVER_BLOG_MODEL` (overrides config `model`)
+- `NOTIFY_WEBHOOK_URL` (optional)
+- `NAVER_BLOG_HOME` (optional)
+
+### 4.3 CLI (`naver-blog`)
+
+```
+naver-blog init
+naver-blog doctor
+naver-blog sources list
+naver-blog collect [--dry-run] [--since ISO]
+naver-blog rank [--date YYYY-MM-DD] [--date ...]
+naver-blog draft [--date YYYY-MM-DD] [--topic ID] [--force] [--dry-run]
+naver-blog check <post_id>
+naver-blog preview <post_id>
+naver-blog review list
+naver-blog review show <post_id>
+naver-blog approve <post_id> --digest <sha256>
+naver-blog reject <post_id> --note "..."
+naver-blog publish <post_id> [--dry-run | --rehearse]
+naver-blog verify <post_id>
+naver-blog run [--dry-run] [--force] [--date YYYY-MM-DD]
+naver-blog status [--post ID]
+naver-blog stats
+naver-blog schedule print [--format launchd|cron]
+```
+
+`run` executes collect → rank → draft (only on draft weekdays and when an
+eligible topic exists) → check → media/preview → notify "needs review". It
+never approves and never publishes. Publishing is a separate explicit command
+after `approve`, or `publish <post_id>` refuses without a matching approval.
+
+### 4.4 Module interface contracts (frozen for workers)
+
+```python
+# collectors
+@dataclass(frozen=True)
+class RawItem: url: str; title: str; summary: str; published_at: str | None; source_id: str
+def load_sources(path: Path) -> list[Source]
+def fetch_source(source: Source, *, since: datetime | None, client: httpx.Client) -> list[RawItem]
+def canonical_url(url: str) -> str
+def is_official(url: str, suffixes: Sequence[str], hosts: Sequence[str]) -> bool
+
+# topics
+@dataclass(frozen=True)
+class ScoredTopic: topic_id: str; title: str; score: int; topic_class: str; reasons: list[str]
+def score_item(item: Item, source: Source, cfg: Config) -> ScoredTopic
+def pick_eligible(topics: Sequence[ScoredTopic], covered_ids: set[str], covered_urls: set[str], cfg: Config) -> ScoredTopic | None
+
+# content
+def generate_post(topic: Topic, cfg: Config, knowledge: Sequence[str], *, transport=None) -> dict   # validated Canonical Post dict
+def build_prompt(topic: Topic, cfg: Config, knowledge: Sequence[str]) -> list[dict]
+
+# verify
+@dataclass(frozen=True)
+class CheckResult: passed: bool; reasons: list[str]
+def check_post(post: dict, cfg: Config, calculators: Mapping[str, Callable[[], dict]] | None = None) -> CheckResult
+CALCULATORS: dict[str, Callable[[], dict]]   # deterministic sample calculators, results referenced by draft JSON
+
+# media
+def render_cover(post: dict, out_dir: Path, cfg: Config) -> Path
+def render_preview(post: dict, out_dir: Path, cfg: Config) -> Path
+def generate_image(prompt: str, out_dir: Path, cfg: Config) -> Path  # raises NotImplementedError in v0.1
+
+# compose
+@dataclass(frozen=True)
+class ComposePlan: post_id: str; digest: str; blocks: list[dict]; preview_path: str | None
+def compose(post: dict) -> list[dict]   # plan ops per block; refuses unsupported shapes by name
+def preview_html(post: dict) -> str
+
+# gate
+def post_digest(post: dict) -> str
+def record_verification(state: State, post_id: str, result: CheckResult) -> None
+def approve(state: State, post_id: str, digest: str, note: str = "") -> Approval  # raises NotApproved/ DigestMismatch
+def require_approved(state: State, post_id: str) -> Approval
+
+# publish
+@dataclass(frozen=True)
+class PublishTarget: blog_id: str; cdp_endpoint: str
+def assert_target(page, target: PublishTarget) -> None        # refuses wrong blog before composing
+def login_state(page) -> str                                  # "logged_in" | "needs_login"
+def compose_in_editor(page, post: dict, *, delay_ms: int = 500) -> None
+def editor_readback(page) -> dict
+def compare_readback(expected: dict, observed: dict) -> list[str]
+def rehearse(page, post: dict, *, delay_ms: int = 500) -> dict   # never saves/publishes
+def publish(page, post: dict, approval: Approval, *, delay_ms: int = 500) -> PublishRecord
+
+# outcome
+def verify_outcome(post: dict, attempt: PublishAttempt, *, driver=None, http=None) -> Outcome
+
+# state / notify / ops
+class State: ...  # sqlite3 wrapper, migrate(), transaction context
+def notify(cfg: Config, event: str, title: str, text: str, *, level: str = "info") -> None
+def doctor(cfg: Config, state: State) -> list[Check]
+def stats(state: State) -> dict
+```
+
+Tests inject fakes for LLM transport, HTTP client and CDP browser; no unit
+test touches the network or a real Chrome.
+
+## 5. Publishing protocol (SmartEditor ONE)
+
+Learned the hard way from a live Naver SmartEditor ONE; this is normative.
+
+1. **Attach, never drive a stray Chrome.** `NAVER_CDP_ENDPOINT` must be loopback
+   (`127.0.0.1`). The operator launches a dedicated Chrome profile with a
+   remote-debugging port and signs in there manually. Playwright connects with
+   `connect_over_cdp`.
+2. **Target guard first.** Open the blog home; verify the logged-in blog id /
+   title matches `cfg.blog_id`; refuse on mismatch (`naver_target_mismatch`)
+   before opening the editor.
+3. **Login check.** If the write screen redirects to login, stop with
+   `naver_login_required`; the tool never submits credentials.
+4. **Block-by-block composition, not HTML paste.** SmartEditor sanitizes pasted
+   HTML and images/link cards are only created through its own controls. The
+   publisher types title and text, uses toolbar controls for heading, quotation
+   (style list), divider, images (file input upload and wait), tables (cell by
+   cell). Known typing quirks to code around:
+   - `insertText` followed immediately by Enter can lose the paragraph tail:
+     press End, wait `delay_ms` (default 500 ms), then Enter.
+   - an in-block newline is dropped by `insertText`: insert line runs, wait,
+     then `Shift+Enter` for a soft break in the same paragraph; use Enter only
+     between blocks.
+   - a block starting with an emoji can truncate: insert the emoji run
+     separately, wait, then continue.
+   - a placeholder/hint text in an empty editor is not body content; ignore it.
+   - close first-run help/side panels through their own controls before typing.
+5. **Editor read-back before publish.** Read the editor DOM and compare title,
+   ordered block sequence and divider presence, paragraphs (whitespace-normalized,
+   zero-width dropped), image count/order, quotation text/source/style and table
+   cells. A sequence difference refuses `sequence_mismatch`; any mismatch closes
+   the tab without saving and refuses `editor_readback_mismatch`.
+6. **Tags.** Naver may pre-fill tags (e.g. `#첫글`); clear the tag input first,
+   enter the approved tags, and read chips back; mismatch refuses.
+7. **Visibility.** Default `private`. If changing a private draft to public,
+   SmartEditor raises a confirm popup; click its confirm control and verify.
+8. **No auto-retry.** Once the publish click happened, a failure/timeout is
+   `unknown`, because a post may exist. Report it; reconcile by hand or verify.
+9. **Rehearse mode.** Composes the whole post in the real editor, performs
+   read-back, screenshots receipts, then discards the tab — never clicks save
+   or publish.
+10. **Once-only publish guard.** Before a publish attempt (not rehearsal),
+   check prior attempts for the same `post_id`: `published` refuses
+   `already_published`, `unknown` refuses `publish_outcome_unknown`, `started`
+   refuses `publish_in_progress`. A `failed` attempt (before the publish click)
+   may be retried. A single-instance lock `publish.lock` serializes publish
+   runs; a concurrent run refuses `publish_lock_busy`. Checked both early in
+   `run_publish` (before attaching the browser) and inside `publish()`.
+
+## 6. Outcome verification
+
+After a publish attempt, read the post URL:
+
+- `public` → fetch as a logged-out client and compare blocks. A successful
+  unauthenticated read is the only inference allowed for observed visibility.
+- private/other → read through the bound logged-in driver in a throwaway tab
+  (a logged-out read would report a false mismatch).
+- no session available for a non-public post → `unverified`, never `failed`.
+- Observed visibility and category are never backfilled from expected values.
+  A missing or different observation is a mismatch (`visibility_mismatch`,
+  `category_mismatch`), never `verified`.
+
+Checks: title, body paragraphs, image count/order, quotations (style/source),
+table cells, tags, visibility. Save a JSON receipt and screenshot under
+`receipts/<post_id>/`.
+
+## 7. Tech stack
+
+| layer | choice | why |
+|---|---|---|
+| runtime | Python 3.12, `uv`, `src/` layout | matches the operator's existing tooling |
+| HTTP / feeds | `httpx`, `feedparser`, `beautifulsoup4` | small, well-known, sync, injected in tests |
+| models | `pydantic` v2, `PyYAML` | strict config and post schema validation |
+| LLM | OpenAI-compatible HTTP via `httpx` (OpenRouter default) | provider-agnostic, configurable model |
+| browser | Playwright + Chromium over CDP | block-level editor control + read-back |
+| templates / media | Jinja2, Pillow, Playwright screenshots | HTML→PNG cover/preview without a design tool |
+| state | `sqlite3` stdlib (WAL) + JSONL run log | zero-server, durable, inspectable |
+| CLI | `argparse` subcommands | stdlib, no extra dependency |
+| schedule | launchd plist + cron examples | macOS + Linux usage notes |
+| quality | ruff, pytest, GitHub Actions (Python 3.12) | CI on a fresh ubuntu-latest |
+
+## 8. Security, privacy and Naver terms
+
+- `docs/security.md` carries the disclaimer: users are responsible for their
+  blog and for Naver's terms; automated publishing may be restricted.
+- No Naver credentials are stored anywhere. Never commit cookies, profiles,
+  tokens, state DBs, receipts, or generated posts.
+- Defaults: dry-run for collection/draft/publish previews; `visibility:
+  private`; one post per run; action delays; explicit approval bound to digest;
+  no auto-retry after an ambiguous publish.
+- The public repo contains generic demo values only; no real blog ids, URLs,
+  personal names, brand names, or screenshots of a real blog.
+- `.gitignore` excludes `.env`, `state.db*`, `runs/`, `receipts/`, `posts/`,
+  `config/config.yaml`.
+
+## 9. Testing strategy
+
+- **Unit (no network):** feed/HTML fixtures, canonical URL dedupe, scoring,
+  coverage exclusion, prompt/response schema validation, digest stability,
+  verification failures (`held`), approval transitions and digest mismatch,
+  compose plan shape and named refusals, notify payload (no body by default),
+  state migration and idempotent inserts.
+- **Mock SmartEditor E2E:** `tests/fixtures/mock_editor.html` mimics the quirks
+  above (contenteditable paragraphs, newline drop, leading-emoji truncation,
+  Enter cut guard, soft-break paragraph, quotation style control, image file
+  input, newline/tag chip with pre-filled tag, confirm popup, read-back DOM).
+  Playwright tests cover: successful compose + readback, mismatch refusal,
+  rehearse never saves, failure after publish click → `unknown` and no retry.
+- **Mock LLM:** a fake OpenAI-compatible server (or injected transport).
+- **CI:** ruff + pytest; Playwright Chromium installed; zero secrets; no live
+  network calls.
+- **Live check (manual, gated):** rejected unless explicit operator approval;
+  `--rehearse` first; a single private test post then delete; never a public
+  post.
+- **Verification status (v0.1):** the kit is verified end-to-end only against
+  the local mock SmartEditor fixture (`tests/fixtures/mock_editor.html`), not
+  against live Naver. `browser.py SELECTORS` are best-effort and may need
+  updating when Naver's markup changes. Run `publish --rehearse` on your own
+  blog before any real publish; live publishing is unverified in v0.1.
+
+## 10. Repository layout
+
+```
+src/naver_blog_automation/
+  cli.py config.py models.py state.py collectors.py topics.py content.py
+  verify.py media.py compose.py gate.py publish.py outcome.py notify.py
+  schedule.py ops.py llm.py browser.py
+config/example.yaml config/sources.example.yaml
+templates/media/cover.html templates/preview.html templates/prompts/
+knowledge/example.md
+tests/ (unit + mock editor E2E + fixtures)
+scripts/check_blocks.py scripts/schedule/ launchd + cron examples
+docs/architecture.md docs/system-block-diagram.html docs/system-block-diagram.md
+docs/quickstart.md docs/security.md
+.github/workflows/ci.yml
+README.md LICENSE pyproject.toml .env.example .gitignore
+```
+
+## 11. v0.1 scope and non-goals
+
+In scope: the blocks above, private-by-default publishing, rehearsal mode,
+mock-editor E2E tests, outcome receipts, schedule templates, doctor and stats.
+
+Out of scope for v0.1 (interfaces only): comment monitoring/reply automation,
+bulk publishing, multi-account hosting, AI image generation backend,
+link-card insertion, automatic approval, cloud deployment.

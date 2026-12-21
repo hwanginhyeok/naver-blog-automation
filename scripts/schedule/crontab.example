@@ -1,0 +1,4 @@
+# Naver Blog Automation Kit — cron example (KST, daily 07:00).
+# Install with: crontab -e  (adjust PATH so `naver-blog` resolves)
+CRON_TZ=Asia/Seoul
+0 7 * * * naver-blog run

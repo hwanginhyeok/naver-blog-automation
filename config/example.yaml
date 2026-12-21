@@ -1,0 +1,15 @@
+blog_id: your-naver-blog-id
+cdp_endpoint: "http://127.0.0.1:9222"
+model: "your/openrouter-model-id"
+draft_weekdays: [0, 2, 4]        # 0 = Monday (KST)
+min_score: 30
+official_suffixes: [".go.kr", ".korea.kr"]
+official_hosts: ["korea.kr"]
+visibility: private              # publish default; never silently public
+knowledge_dir: "knowledge"
+media:
+  width: 1200
+  height: 630
+# Optional relevance and off-audience keyword lists:
+keywords: []
+off_audience_keywords: ["연예", "스포츠", "부고", "운세"]
