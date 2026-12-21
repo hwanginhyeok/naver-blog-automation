@@ -21,7 +21,7 @@ SELECTORS = {
     "hint": ".se-placeholder",
     "section_title": ".se-component.se-sectionTitle .se-text-paragraph",
     "section_title_module": ".se-component.se-sectionTitle",
-    "sequence_module": ".se-content > .se-component",
+    "sequence_module": ".se-content .se-component",
     "quotation_module": ".se-component.se-quotation",
     "quotation_text": ".se-quotation-text, .se-component.se-quotation .se-text-paragraph",
     "quotation_source": ".se-quotation-source",
