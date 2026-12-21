@@ -8,6 +8,12 @@
 
 A local-first, single-operator kit for a Naver Blog: collect official/press sources (RSS/Atom/HTML), rank topics, draft Korean posts through an OpenAI-compatible LLM, run deterministic verification and calculator hooks, render cover/preview PNGs from Jinja2 HTML, hold every post at a human approval gate bound to the exact draft digest, compose the approved post block-by-block into Naver SmartEditor ONE through a dedicated Chrome profile (CDP), publish (private by default), and read the post back to record an outcome receipt. Pipeline stages are idempotent, but publishing is once-only per post: a `started`/`unknown`/`published` attempt blocks new publishes until a human reconciles, and nothing auto-retries. Rehearse first with `publish <post_id> --rehearse` (composes and reads back without saving or publishing), then `publish`, then `verify`; a stale login stops with `needs_login`, and the operator signs in again in the dedicated Chrome profile (no credentials are stored or asked for). See the block diagram in `docs/system-block-diagram.html`, the build contract in `docs/architecture.md`, the step-by-step setup in [docs/quickstart.md](docs/quickstart.md), and terms/security notes in [docs/security.md](docs/security.md). License: MIT.
 
+## 연결된 곳 / Where it is used
+
+- **AI로 같이 만들기 — 13번째 수업 주제**: [네이버 블로그 자동화](https://hwanginhyeok.github.io/ai-build-together/topics/naver-blog-automation/) — 이 키트의 19블록 구조를 오프라인 작은 버전으로 연습하는 공개 수업 자료. 수업 소개: [AI로 같이 만들기 1:1 레슨](https://hwanginhyeok.github.io/builder-hwang/class/)
+- **포트폴리오**: [황인혁 포트폴리오 — 인성이 블로그 케이스](https://hwanginhyeok.github.io/portfolio/cases/insung-blog/)에서 이 키트를 공개 도구로 소개합니다.
+- **하네스 도구**: HIH 하네스에서는 `naver-blog` 명령이 PATH(`~/bin/naver-blog`)와 `hih tools list`(`make` 영역, `naver-blog`) 도구로 등록되어 있습니다.
+
 ## 검증 상태 / Verification status (v0.1–v0.2)
 
 v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`)에 대해서만 끝단(조판·되읽기·발행 결과 검증)까지 검증되었으며, 실제 네이버 블로그에서는 검증되지 않았습니다. `browser.py`의 `SELECTORS`는 최선 노력(best-effort) 기준값이라 네이버 화면 구조가 바뀌면 갱신이 필요합니다. 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.1의 실제(live) 발행은 미검증 상태입니다.
