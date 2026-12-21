@@ -2,7 +2,8 @@
 
 This document is the build contract for the public kit. The canonical picture is
 `docs/system-block-diagram.html`; every block id there maps 1:1 to a module in
-`src/naver_blog_automation/` and is checked by `scripts/check_blocks.py`.
+`src/naver_blog_automation/` and is checked by `scripts/check_blocks.py`
+(v0.2: 19 blocks).
 
 ## 1. Purpose
 
@@ -379,7 +380,7 @@ src/naver_blog_automation/
 config/example.yaml config/sources.example.yaml
 templates/media/cover.html templates/preview.html templates/prompts/
 knowledge/example.md
-tests/ (unit + mock editor E2E + fixtures)
+tests/ (unit + mock editor/comment E2E + fixtures)
 scripts/check_blocks.py scripts/schedule/ launchd + cron examples
 docs/architecture.md docs/system-block-diagram.html docs/system-block-diagram.md
 docs/quickstart.md docs/security.md
@@ -395,3 +396,159 @@ mock-editor E2E tests, outcome receipts, schedule templates, doctor and stats.
 Out of scope for v0.1 (interfaces only): comment monitoring/reply automation,
 bulk publishing, multi-account hosting, AI image generation backend,
 link-card insertion, automatic approval, cloud deployment.
+
+
+## 12. v0.2 additions — persona, comments, exposure, growth, engagement
+
+v0.2 adds five blocks to the same rules: fail-closed, dry-run first, human approval bound to a
+digest, once-only external writes with a single-instance lock and no automatic retry, mock-editor
+verification only (live Naver remains unverified).
+
+### Blocks
+
+| id | 모듈 | 책임 | 읽기 | 쓰기 / 외부 |
+|---|---|---|---|---|
+| `persona` | `persona.py` | 표본 글에서 어투·문장 길이·이모지·구조·금지어·신원 용어 추출, 용도별 슬라이스(blog/comment/reply), 생성문 신원 누출 가드, 활성 페르소나 | `persona/*.json`, `config`, `topics`, `drafts` | `personas`, `settings` |
+| `comments` | `comments.py` | 댓글 가져오기·수집, 분류(question/praise/spam/other), 페르소나 댓글 슬라이스로 답글 초안, markup 정리·존댓말 가드, 승인 digest, 상한(일일/간격/대기열), 브라우저 댓글 게시·되읽기·검증 | `comments`, `comment_replies`, `personas` | `comment_attempts`, Chrome CDP, `receipts/comments` |
+| `exposure` | `exposure.py` | 네이버 블로그 검색(blog 탭) 결과 파싱, 대상 글/로그번호 순위 판정, 미노출 경고 알림 | `exposure_checks`, `publish_attempts` | `exposure_checks`, HTTP(읽기) |
+| `growth` | `growth.py` | 운영자 지표 가져오기(조회/공감/댓글), 상태 기반 스냅샷(발행·검증·댓글·노출), Markdown/HTML/JSON 리포트 | `state` 전반 | `growth_metrics`, `growth_snapshots` |
+| `engagement` | `engagement.py` | 이웃/교류 후보 가져오기, 베팅(vet) 규칙, 태그·유입·최신성 랭킹, 일일 교류 계획(상한·쿨다운·멱등), 실행 기록 | `engagement_candidates` | `engagement_actions` |
+
+### Configuration (defaults)
+
+```yaml
+persona:
+  active: null                # state setting 'active_persona' wins; CLI persona use sets it
+comments:
+  max_per_day: 10             # conservative cap, KST day, counted on posted attempts
+  min_interval_seconds: 300   # between posted comments
+  require_polite: true        # default 해요체/존댓말 endings; 반말 endings rejected
+  max_length: 220
+  max_pending: 50             # pending+draft backlog cap
+  delay_ms: 500
+exposure:
+  top_n: 30
+  delay_seconds: 2.0
+growth:
+  default_days: 30
+engagement:
+  max_actions_per_day: 5
+  cooldown_days: 14
+  focus_tags: []
+```
+
+### State schema v2 (migration 2, additive)
+
+`settings(key, value)`, `personas(name, profile_json, created_at)`,
+`comments(comment_id, post_url, post_id, author, text, topic_class, status, discovered_at)`,
+`comment_replies(reply_id, comment_id, digest, text, status, note, created_at, decided_at)`,
+`comment_attempts(attempt_id, reply_id, digest, status, target_url, error, started_at, finished_at)`,
+`exposure_checks(check_id, query, target_url, top_n, found_rank, checked_at)`,
+`growth_metrics(metric_id, date, post_id, url, title, views, likes, comments, imported_at)`,
+`growth_snapshots(snapshot_date, data_json, created_at)`,
+`engagement_candidates(blog_id, url, name, tags_json, last_post_at, latest_post_url, latest_post_title,
+commented_on_us, posts_last_30d, posts_per_day_max, neighbor_count, business, ads, status, reason, imported_at)`,
+`engagement_actions(action_id, blog_id, day, kind, reason, status, created_at)`.
+
+Status machines: comment reply `pending` → `approved` | `rejected`; comment attempt `started` →
+`posted` | `failed` | `unknown` (same once-only rules as publish: prior `posted`/`unknown`/`started`
+blocks a new attempt; `failed` before the submit click may retry; lock `comments.lock`). Engagement
+candidate `pool` | `dropped` (+ reason); engagement action `planned` | `done` | `skipped`.
+
+### Persona contract
+
+- `extract_persona(samples, *, name, identity_terms=(), llm=None, cfg=None) -> PersonaProfile`:
+  deterministic stats (sentence/paragraph length, ending distribution 해요/반말/평서, emoji and
+  punctuation rates, greeting/CTA/structure habits, forbidden/identity terms) and optional LLM
+  enrichment (OpenAI-compatible, JSON validated). Stored at `NAVER_BLOG_HOME/persona/<name>.json`
+  and in `personas`.
+- `slice_for(profile, use)` — `blog` gets tone, endings, structure habits and rules; `comment` and
+  `reply` get ONLY tone, endings, emoji rate, forbidden/identity terms and comment/reply rules
+  (never blog structure/formatting), matching our live persona rule.
+- `persona_prompt(profile, use)` injects the slice into `content.build_prompt` when a persona is
+  active (`--persona` or state setting or config `persona.active`).
+- `identity_leaks(text, profile)` / `guard_text`: persona identity terms (names, handles, blog ids)
+  and forbidden phrases must never reach generated posts or comments; content generation raises
+  `ContentError`/`DraftError`, comment drafting rejects. Generated text is scrubbed of markup.
+- CLI: `persona extract --name NAME --from FILE ... [--identity-term T] [--llm]`,
+  `persona show [NAME]`, `persona list`, `persona use NAME`.
+
+### Comments contract
+
+- `import_comments(state, items)` accepts `{comment_id, post_url, author, text, post_id?}`; dedupe by
+  `(post_url, comment_id)`. `collect_comments(page, post_url)` is best-effort DOM read (selectors in
+  `browser.SELECTORS`, mock-tested); no network, no click.
+- `classify_comment(text)`: `question` | `praise` | `spam` | `other`; spam (URLs, repeated ads/phone,
+  promo patterns) is never drafted by default.
+- `draft_reply(comment, post_title, persona=None, llm, cfg)` → `strip_markup` (HTML/markdown/#,
+  editor tokens `[H2]`, checklist glyphs removed), ≤ `max_length`, no URLs, no identity leaks, polite
+  ending check when `require_polite` (retry up to 3, then refuse `comment_polite_guard`).
+- `queue_reply(state, comment_id, text)` stores pending reply with digest
+  `sha256(comment_id\npost_url\ntext)`; `approve_reply(state, reply_id, digest)` requires an exact
+  digest; backlog cap `max_pending` refuses drafting when full (`comment_backlog_cap_reached`).
+- `post_reply(page, draft, approval, cfg, state)` mirrors `publish`: loopback CDP only, prior
+  attempts guard, `comments.lock` (`comment_lock_busy`), compose into the comment field with the
+  SmartEditor typing quirks (wait delay after insertText, leading emoji as its own run), editor
+  readback compare (`comment_readback_mismatch`), click submit once, wait for it to appear; any
+  failure after submit → `unknown`, no auto-retry. Caps enforced before opening the browser:
+  `comment_daily_cap_reached`, `comment_interval_not_elapsed`.
+- `rehearse_reply(page, draft)` fills and reads back, saves a receipt PNG/JSON, never clicks submit,
+  clears/closes the tab. `verify_reply(driver, post_url, draft)` finds the posted text in the
+  logged-in comment list (public-visible optional), saves `receipts/comments/<reply_id>/`.
+- CLI: `comments import FILE`, `comments collect --post-url URL [--dry-run]`, `comments list
+  [--status S]`, `comments show <reply_id>`, `comments draft [--comment-id ID | --all] [--dry-run]`,
+  `comments approve <reply_id> --digest SHA`, `comments reject <reply_id> --note ...`,
+  `comments post <reply_id> [--dry-run | --rehearse]`, `comments verify <reply_id>`, `comments stats`.
+
+### Exposure contract
+
+- `parse_search_results(html)` reads blog-tab result links (`blog.naver.com` / `m.blog.naver.com`
+  `<id>/<logNo>`) in page order, dedupes, normalizes to `https://blog.naver.com/<id>/<log_no>`, and
+  captures titles; `find_rank(results, target_url)` matches by log number first.
+- `check_query(state, query, target_url, top_n, http)` fetches the Naver search results page through
+  an injectable HTTP client, records `exposure_checks` row, returns rank/None; `run_checks` paces
+  multiple queries by `exposure.delay_seconds`, defaults the query to the post title when `--post-id`
+  is used, resolves the target URL from the latest publish attempt, and sends a warning notification
+  when the target is not in the top-N.
+- CLI: `exposure check --query Q [--query ...] [--url URL | --post-id ID] [--top-n N] [--dry-run]`.
+
+### Growth contract
+
+- `import_metrics(state, rows)` accepts `[{date, url, post_id?, title?, views?, likes?, comments?}]`
+  (owner-exported metrics; Naver view counts are not public); upserts by `(date, url)`.
+- `build_snapshot(state, day, days)` aggregates drafts/published/verified counts, publish attempts by
+  status, comment replies/attempts, exposure checks (hit rate, best rank), imported metrics sums;
+  `save_snapshot` upserts by day; `render_report(snapshot, format)` supports `json`, `markdown`,
+  `html` deterministically.
+- CLI: `growth import FILE`, `growth snapshot [--day YYYY-MM-DD] [--days N]`,
+  `growth report [--days N] [--format md|html|json] [--out PATH]`.
+
+### Engagement contract
+
+- `import_candidates(state, rows)` accepts
+  `[{blog_id, url, name?, tags?, last_post_at?, latest_post_url?, latest_post_title?,
+  commented_on_us?, posts_last_30d?, posts_per_day_max?, neighbor_count?, business?, ads?}]`.
+- `vet_candidate(candidate)` returns dropped reasons deterministically (`blank`,
+  `self_blog`, `inactive` when last_post_at older than 14 days, `low_activity` posts_last_30d < 4,
+  `burst` posts_per_day_max >= 5, `farm` neighbor_count >= 5000, `business`, `ad`); missing optional
+  fields never fail. Vetting runs on import and before planning.
+- `make_plan(state, day, limit, focus_tags, cooldown_days)` is idempotent per day, capped by
+  `min(limit, max_actions_per_day)`, excludes dropped candidates and candidates actioned within the
+  cooldown window, orders by inbound commenter (`commented_on_us`) first, then tag overlap with
+  `focus_tags`/candidate tags, then recency; action kind `comment` when a latest post URL/title
+  exists, else `visit`; stores `engagement_actions` rows. The plan only proposes; any actual comment
+  still goes through the `comments` approval/limit pipeline.
+- CLI: `engagement import FILE`, `engagement vet`, `engagement plan [--date YYYY-MM-DD]
+  [--limit N]`, `engagement record <blog_id> --date YYYY-MM-DD --status done|skipped`,
+  `engagement list [--status planned|done|skipped|dropped]`.
+
+### v0.2 safety defaults and verification status
+
+- Comments: human approval + digest required before posting; default `max_per_day: 10`,
+  `min_interval_seconds: 300`; no auto-follow, auto-unfollow or automatic discovery; spam comments
+  are skipped; polite default; once-only/no-retry; rehearsal never submits.
+- Engagement: planning only; a plan is not a message; no automatic visiting or commenting.
+- Exposure: read-only search fetch; no account login; conservative delay.
+- Verification status: v0.2 additions are verified against local fixtures and mock pages only
+  (`tests/fixtures/mock_comment.html`, recorded search HTML); selectors and live Naver comment
+  submission/search pages remain unverified until rehearsed on the operator's own blog.

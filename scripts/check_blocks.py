@@ -10,7 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DIAGRAM = REPO_ROOT / "docs" / "system-block-diagram.html"
 PACKAGE_DIR = REPO_ROOT / "src" / "naver_blog_automation"
-EXPECTED_BLOCKS = 14
+EXPECTED_BLOCKS = 19
 SUPPORT_MODULES = {"__init__", "__main__", "config", "models", "llm", "browser"}
 
 

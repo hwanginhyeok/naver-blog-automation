@@ -86,6 +86,12 @@
   .layer-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
   .layer-grid .node { border-color: #8794a7; background: #fff; }
   .layer-grid .node .id { color: #4e5f76; }
+  .layer.v02 { border-color: #9fb6ea; background: #f4f8ff; margin-bottom: 12px; }
+  .layer.v02 .layer-head .t { color: #24418f; }
+  .layer.v02 .layer-grid { grid-template-columns: repeat(5, 1fr); }
+  .layer.v02 .node { border-color: var(--blue); }
+  .layer.v02 .node .id { color: var(--blue); }
+  .layer.v02 .node .note { margin-top: 6px; font-size: 10.5px; line-height: 1.4; color: #4c5f7a; }
 
   footer.notes { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px;
     font-size: 11.5px; color: var(--muted); line-height: 1.5; }
@@ -98,13 +104,12 @@
 <div class="page">
   <header class="hero">
     <div>
-      <div class="eyebrow">Naver Blog Automation · System Block Diagram· v0.1</div>
+      <div class="eyebrow">Naver Blog Automation · System Block Diagram· v0.2</div>
       <h1>네이버 블로그 자동화 — 전체 시스템 블록도</h1>
       <div class="sub">공식·언론 소스 수집부터 선별, 한국어 초안 생성, 검증·계산기, 표지, 운영자 승인,
-        SmartEditor 블록 조판, 발행(기본 비공개), 발행 글 되읽기까지. 블록 <b>id</b>는
-        <span class="pill">src/naver_blog_automation/</span> 모듈과 1:1로 대응한다.</div>
+        SmartEditor 블록 조판, 발행(기본 비공개), 발행 글 되읽기까지. 블록 <b>id</b>는 <span class="pill">src/naver_blog_automation/</span> 모듈과 1:1로 대응한다.</div>
     </div>
-    <div class="meta">문서: docs/architecture.md<br>기준: v0.1 공개 키트<br>블록 14개 · 단계 9개</div>
+    <div class="meta">문서: docs/architecture.md<br>기준: v0.2 공개 키트<br>블록 19개 · 단계 9개</div>
   </header>
 
   <div class="legend">
@@ -120,7 +125,7 @@
       <div class="cli-bar" data-block="cli">
         <span class="badge">CLI</span>
         <span class="name">naver-blog · 실행 오케스트레이션</span>
-        <span class="cmd">init · doctor · collect · rank · draft · check · preview · review · approve · reject · publish [--rehearse] · verify · run · status · stats</span>
+        <span class="cmd">init · doctor · collect · rank · persona · draft · check · preview · review · approve · publish [--rehearse] · verify · comments · exposure · growth · engagement · run · status · stats</span>
       </div>
 
       <div class="flow">
@@ -250,6 +255,76 @@
               <li>영수증 JSON + 스크린샷 저장</li>
             </ul>
             <div class="modline">outcome.py</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="layer v02">
+        <div class="layer-head">
+          <span class="t">v0.2 추가 블록 — 페르소나 · 댓글 · 검색 노출 · 성장 · 교류 (확장)</span>
+          <span class="n">승인·상한·1회 게시·모의 검증 원칙 동일 · 라이브 네이버는 미검증</span>
+        </div>
+        <div class="layer-grid">
+          <div class="node" data-block="persona">
+            <div class="id">persona</div>
+            <div class="title">페르소나 추출·적용</div>
+            <ul>
+              <li>표본 글에서 어투·문장·이모지·구조 통계</li>
+              <li>용도별 슬라이스(블로그/댓글/답글)</li>
+              <li>생성문 신원·금지어 누출 가드</li>
+              <li>초안 프롬프트에 스타일 주입</li>
+            </ul>
+            <div class="note">→ content · comments</div>
+            <div class="modline">persona.py</div>
+          </div>
+          <div class="node" data-block="comments">
+            <div class="id">comments</div>
+            <div class="title">댓글 수집·초안·승인·게시</div>
+            <ul>
+              <li>댓글 가져오기·수집, 스팸 분류</li>
+              <li>페르소나 댓글 슬라이스로 답글 초안</li>
+              <li>markup 제거·존댓말 가드·승인 digest</li>
+              <li>일일 상한·간격·대기열 상한</li>
+              <li>댓글 게시 1회·되읽기·영수증</li>
+            </ul>
+            <div class="note">↔ browser · state</div>
+            <div class="modline">comments.py</div>
+          </div>
+          <div class="node" data-block="exposure">
+            <div class="id">exposure</div>
+            <div class="title">네이버 검색 노출 점검</div>
+            <ul>
+              <li>블로그 탭 결과 파싱·중복 제거</li>
+              <li>제목/키워드별 대상 글 순위</li>
+              <li>top-N 미노출 경고 알림</li>
+              <li>읽기 전용·조회 간격</li>
+            </ul>
+            <div class="note">↔ outcome · state</div>
+            <div class="modline">exposure.py</div>
+          </div>
+          <div class="node" data-block="growth">
+            <div class="id">growth</div>
+            <div class="title">성장 지표·리포트</div>
+            <ul>
+              <li>운영자 지표 가져오기(조회·공감·댓글)</li>
+              <li>상태 기반 일일 스냅샷</li>
+              <li>발행·검증·댓글·노출 집계</li>
+              <li>Markdown/HTML/JSON 리포트</li>
+            </ul>
+            <div class="note">← state 전반</div>
+            <div class="modline">growth.py</div>
+          </div>
+          <div class="node" data-block="engagement">
+            <div class="id">engagement</div>
+            <div class="title">이웃·교류 계획</div>
+            <ul>
+              <li>후보 가져오기·베팅(vet) 규칙</li>
+              <li>유입·태그·최신성 랭킹</li>
+              <li>일일 교류 계획·상한·쿨다운·멱등</li>
+              <li>계획만 제안, 실행 기록</li>
+            </ul>
+            <div class="note">→ comments 승인 경유</div>
+            <div class="modline">engagement.py</div>
           </div>
         </div>
       </div>

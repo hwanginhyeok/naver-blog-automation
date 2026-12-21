@@ -1,7 +1,7 @@
 # System block diagram (Mermaid source)
 
 The canonical visual is [`system-block-diagram.html`](system-block-diagram.html).
-Block ids match modules in `src/naver_blog_automation/` (checked by
+19 block ids match modules in `src/naver_blog_automation/` (checked by
 `scripts/check_blocks.py`).
 
 ```mermaid
@@ -22,6 +22,14 @@ flowchart LR
   NAVER[/"Naver Blog · SmartEditor ONE (전용 Chrome + CDP)"/] -.-> PUB
   NAVER -.-> OUT
   WH[/"알림 웹훅 (선택)"/] -.-> NOTIFY
+
+  PERSONA["persona · 페르소나 추출·적용·가드"] -.-> CON
+  PERSONA -.-> COMMENTS
+  COMMENTS["comments · 댓글 수집·초안·승인·게시"] -.-> PUB
+  COMMENTS -.-> OUT
+  EXPOSURE["exposure · 네이버 검색 노출 점검"] -.-> OUT
+  GROWTH["growth · 지표 가져오기·스냅샷·리포트"] -.-> STATE
+  ENGAGE["engagement · 이웃·교류 계획(승인 경유)"] -.-> COMMENTS
 
   subgraph X["공통 계층 (cross-cutting)"]
     STATE["state · SQLite + outbox + 로그"]
