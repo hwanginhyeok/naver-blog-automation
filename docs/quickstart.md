@@ -81,10 +81,11 @@ uv run naver-blog verify <post_id>
 ```
 
 - `publish <post_id>`는 `approve`로 묶인 digest와 현재 초안 digest가 정확히 같을 때만 진행하며, 승인이 없거나 다르면 `not_approved`/`digest_mismatch`로 거부합니다. `--dry-run`과 `--rehearse`도 승인 확인을 거칩니다.
-- `--rehearse`는 실제 SmartEditor에서 제목·문단·소제목·인용·이미지·표·구분선·태그·공개범위를 조판하고 편집기 DOM을 되읽어 기대값과 비교합니다. `receipts/<post_id>/`에 JSON과 PNG 영수증을 남기고 저장·발행 버튼을 누르지 않은 채 탭을 닫습니다. 불일치는 `editor_readback_mismatch`로 거부합니다.
-- 실제 발행은 기본 비공개(`visibility: private`)이며, 초안이 `public`일 때 나오는 비공개→공개 확인 팝업을 처리합니다. 발행 버튼을 누른 뒤 예외가 나면 시도는 `unknown`으로 기록되고 자동 재시도하지 않습니다.
+- `--rehearse`는 실제 SmartEditor에서 제목·문단·소제목·인용·이미지·표·구분선을 조판하고 편집기 DOM을 되읽어 본문 기대값과 비교합니다. 발행 레이어는 열지 않으며 저장·발행 버튼을 누르지 않은 채 탭을 닫고 `receipts/<post_id>/`에 JSON과 PNG 영수증을 남깁니다. 불일치는 `editor_readback_mismatch`로 거부합니다. 실제 블로그에서는 자동저장 초안이 남을 수 있으므로 작성 중인 초안이 있는 계정에서는 리허설을 반복하지 마세요.
+- 편집기 시작 시 `.se-popup-alert-confirm`에 "작성 중인 글이 있습니다/이어서 작성하시겠습니까?" 복원 팝업이 보이면 클릭·입력 전에 `restore_prompt_present`로 멈춥니다. 키트는 취소(초안 폐기)를 자동으로 누르지 않으며, 운영자가 전용 Chrome에서 직접 확인/취소를 결정합니다.
+- 실제 발행은 편집기 되읽기 뒤 상단 `[data-click-area="tpb.publish"]`로 발행 레이어(`#tag-input`)를 열어야 진행합니다(열리지 않으면 커밋 전에 `publish_layer_not_open`). 레이어에서 태그를 비우고 승인 태그를 Enter로 입력하며, 공개범위 라벨(`label[for="open_private"]`/`label[for="open_public"]`)을 눌러 라디오(`#open_private`/`#open_public`)의 체크를 확인합니다(실제 기본값이 공개일 수 있어 비공개를 명시적으로 선택·확인). `#radio_time1`이 있으면 현재 시각을 확인하고, 카테고리가 빈 값이면 레이어의 현재 선택을 그대로 둡니다. 커밋은 `[data-click-area="tpb*i.publish"]`를 한 번만 누르고 확인 팝업(`.se-popup-button-confirm`)이 보이면 처리한 뒤 `PostView`/`logNo=`/`/<blog>/<digits>` URL을 기다립니다. 커밋 뒤 예외·시간 초과는 `unknown`으로 기록되고 자동 재시도하지 않습니다.
 - `verify <post_id>`는 공개 글은 비로그인 HTTP 조회, 비공개 글은 로그인된 CDP 탭으로 읽어 제목·본문·블록 순서·이미지 수/순서·인용·표·태그·공개범위·카테고리를 비교하고 `receipts/<post_id>/`에 영수증을 저장합니다. 비공개 글인데 세션이 없으면 `unverified`로 남기며 `failed`로 처리하지 않습니다.
-- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`)에 대해서만 끝단 검증되었으며 실제 네이버 블로그에서는 미검증입니다. `browser.py`의 `SELECTORS`는 best-effort이므로 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.1의 실제(live) 발행은 미검증 상태입니다.
+- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)에 대해서만 끝단 검증되었으며 실제 네이버 블로그는 테스트·모의로 미검증입니다(실네이버 미검증, PM 라이브 확인 대기). `browser.py`의 `SELECTORS`는 2026-12 실측 앵커를 쓰지만 실제 발행 전에 반드시 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.1의 실제(live) 발행은 미검증 상태입니다.
 - 발행은 글당 한 번만 허용됩니다. 같은 글에 `started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부(`publish_in_progress`, `publish_outcome_unknown`, `already_published`)하며, 동시 실행은 `publish.lock`으로 막고 `publish_lock_busy`로 멈춥니다. 자동 재시도하지 않습니다.
 - 발행·리허설·검증이 `needs_login` 또는 `naver_login_required`로 멈추면 전용 Chrome 프로필에서 다시 로그인한 뒤 같은 명령을 재실행하세요. 약관·책임·보안 고지는 [security.md](security.md)를 봅니다.
 
