@@ -31,6 +31,15 @@ from .comments import (
 from .compose import ComposeError, build_compose_plan, compose, preview_html
 from .config import Config, ConfigError, default_home, init_home, load_config
 from .content import ContentError, generate_post, load_knowledge
+from .engagement import (
+    EngagementError,
+    import_candidates,
+    list_candidates,
+    make_plan,
+    record_action,
+    vet_candidate,
+)
+from .exposure import ExposureError, run_checks
 from .gate import (
     DigestMismatch,
     NotApproved,
@@ -39,6 +48,13 @@ from .gate import (
     record_verification,
     reject,
     require_approved,
+)
+from .growth import (
+    GrowthError,
+    build_snapshot,
+    import_metrics,
+    render_report,
+    save_snapshot,
 )
 from .llm import LLMError
 from .media import render_cover, render_preview
@@ -1260,6 +1276,220 @@ def cmd_comments_stats(args) -> int:
         print(f"{key}: {value}")
     return 0
 
+def cmd_exposure_check(args) -> int:
+    cfg = load_config()
+    queries = list(args.query or [])
+    dry_run = bool(args.dry_run)
+    with _make_state(cfg, dry_run=dry_run) as state:
+        try:
+            checks = run_checks(
+                cfg,
+                state,
+                queries,
+                target_url=args.url,
+                post_id=args.post_id,
+                top_n=args.top_n,
+                dry_run=dry_run,
+            )
+        except ExposureError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        except httpx.HTTPError as exc:
+            print(f"error: exposure_fetch_failed:{type(exc).__name__}", file=sys.stderr)
+            return 1
+        if not dry_run:
+            for check in checks:
+                rank = "not_found" if check.rank is None else str(check.rank)
+                print(
+                    f"exposure query={check.query!r} rank={rank} "
+                    f"top_n={check.top_n} target={check.target_url}"
+                )
+    return 0
+
+
+def cmd_growth_import(args) -> int:
+    cfg = load_config()
+    try:
+        data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"error: growth_file_invalid:{exc}", file=sys.stderr)
+        return 1
+    if isinstance(data, dict) and "metrics" in data:
+        data = data["metrics"]
+    if not isinstance(data, list):
+        print("error: growth_file_not_list", file=sys.stderr)
+        return 1
+    with _make_state(cfg) as state:
+        try:
+            count = import_metrics(state, data)
+        except GrowthError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(f"growth import: count={count}")
+    return 0
+
+
+def cmd_growth_snapshot(args) -> int:
+    cfg = load_config()
+    days = args.days if args.days is not None else cfg.growth.default_days
+    with _make_state(cfg) as state:
+        try:
+            snapshot = build_snapshot(state, day=args.day, days=days)
+            save_snapshot(state, snapshot)
+        except GrowthError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(
+        f"growth snapshot saved: day={snapshot['day']} "
+        f"window_days={snapshot['window_days']}"
+    )
+    return 0
+
+
+def cmd_growth_report(args) -> int:
+    cfg = load_config()
+    days = args.days if args.days is not None else cfg.growth.default_days
+    fmt = "markdown" if args.format in (None, "md", "markdown") else args.format
+    try:
+        with _make_state(cfg, dry_run=True) as state:
+            snapshot = build_snapshot(state, days=days)
+        text = render_report(snapshot, fmt)
+    except GrowthError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    output = text if text.endswith("\n") else text + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(output, encoding="utf-8")
+        except OSError as exc:
+            print(f"error: growth_output_failed:{exc}", file=sys.stderr)
+            return 1
+        print(out_path)
+    else:
+        sys.stdout.write(output)
+    return 0
+
+
+def cmd_engagement_import(args) -> int:
+    cfg = load_config()
+    try:
+        data = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"error: engagement_file_invalid:{exc}", file=sys.stderr)
+        return 1
+    if isinstance(data, dict) and "candidates" in data:
+        data = data["candidates"]
+    if not isinstance(data, list):
+        print("error: engagement_file_not_list", file=sys.stderr)
+        return 1
+    with _make_state(cfg) as state:
+        try:
+            count = import_candidates(state, data, own_blog_id=cfg.blog_id)
+        except EngagementError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(f"engagement import: count={count}")
+    return 0
+
+
+def cmd_engagement_vet(args) -> int:
+    cfg = load_config()
+    today = _today_kst()
+    with _make_state(cfg) as state:
+        checked = 0
+        dropped = 0
+        for candidate in state.list_engagement_candidates():
+            if candidate["status"] != "pool":
+                continue
+            checked += 1
+            status, reason = vet_candidate(candidate, own_blog_id=cfg.blog_id, today=today)
+            if status == "dropped":
+                dropped += 1
+            if status != candidate["status"] or reason != (candidate.get("reason") or ""):
+                state.set_engagement_candidate_status(candidate["blog_id"], status, reason)
+    print(f"engagement vet: checked={checked} dropped={dropped}")
+    return 0
+
+
+def cmd_engagement_plan(args) -> int:
+    cfg = load_config()
+    day = _parse_date(args.date) if args.date else _today_kst()
+    with _make_state(cfg) as state:
+        try:
+            result = make_plan(
+                state,
+                day.isoformat(),
+                limit=args.limit,
+                cooldown_days=None,
+                own_blog_id=cfg.blog_id,
+                force=bool(args.force),
+                cfg=cfg,
+            )
+        except EngagementError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    actions = result["actions"]
+    print(
+        f"engagement plan {result['day']}: actions={len(actions)} "
+        f"skipped_dropped={result['skipped_dropped']} "
+        f"remaining_pool={result['remaining_pool']}"
+    )
+    for action in actions:
+        print(
+            f"{action['blog_id']}\t{action['kind']}\t{action['status']}\t"
+            f"{action.get('reason') or ''}\t{action.get('name') or ''}"
+        )
+    return 0
+
+
+def cmd_engagement_record(args) -> int:
+    cfg = load_config()
+    day = _parse_date(args.date)
+    with _make_state(cfg) as state:
+        try:
+            action = record_action(
+                state, args.blog_id, day.isoformat(), args.status, args.note or ""
+            )
+        except EngagementError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    print(f"engagement record {action['blog_id']} day={action['day']} status={action['status']}")
+    return 0
+
+
+def cmd_engagement_list(args) -> int:
+    cfg = load_config()
+    with _make_state(cfg) as state:
+        if args.status in ("planned", "done", "skipped"):
+            actions = [
+                action
+                for action in state.list_engagement_actions()
+                if action["status"] == args.status
+            ]
+            if not actions:
+                print("(no engagement actions)")
+                return 0
+            for action in actions:
+                print(
+                    f"{action['blog_id']}\t{action['day']}\t{action['kind']}\t"
+                    f"{action['status']}\t{action.get('reason') or ''}"
+                )
+            return 0
+        candidates = list_candidates(state, args.status)
+    if not candidates:
+        print("(no engagement candidates)")
+        return 0
+    for candidate in candidates:
+        print(
+            f"{candidate['blog_id']}\t{candidate['status']}\t{candidate['url']}\t"
+            f"{candidate.get('name') or ''}\t{candidate.get('reason') or ''}\t"
+            f"commented_on_us={candidate['commented_on_us']}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="naver-blog", description="Naver Blog automation kit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -1409,6 +1639,63 @@ def build_parser() -> argparse.ArgumentParser:
     comments_sub.add_parser("stats", help="comment state counts").set_defaults(
         func=cmd_comments_stats
     )
+
+    exposure_parser = sub.add_parser("exposure", help="Naver blog search exposure checks")
+    exposure_sub = exposure_parser.add_subparsers(dest="exposure_command", required=True)
+    exposure_check = exposure_sub.add_parser("check", help="check search rank for queries")
+    exposure_check.add_argument("--query", action="append", default=[])
+    exposure_target = exposure_check.add_mutually_exclusive_group()
+    exposure_target.add_argument("--url", default=None)
+    exposure_target.add_argument("--post-id", default=None)
+    exposure_check.add_argument("--top-n", type=int, default=None)
+    exposure_check.add_argument("--dry-run", action="store_true")
+    exposure_check.set_defaults(func=cmd_exposure_check)
+
+    growth_parser = sub.add_parser("growth", help="import metrics and render growth reports")
+    growth_sub = growth_parser.add_subparsers(dest="growth_command", required=True)
+    growth_import = growth_sub.add_parser("import", help="import metrics JSON")
+    growth_import.add_argument("file")
+    growth_import.set_defaults(func=cmd_growth_import)
+    growth_snapshot = growth_sub.add_parser("snapshot", help="build and save a snapshot")
+    growth_snapshot.add_argument("--day", default=None)
+    growth_snapshot.add_argument("--days", type=int, default=None)
+    growth_snapshot.set_defaults(func=cmd_growth_snapshot)
+    growth_report = growth_sub.add_parser("report", help="render a growth report")
+    growth_report.add_argument("--days", type=int, default=None)
+    growth_report.add_argument(
+        "--format", choices=["md", "markdown", "html", "json"], default="markdown"
+    )
+    growth_report.add_argument("--out", default=None)
+    growth_report.set_defaults(func=cmd_growth_report)
+
+    engagement_parser = sub.add_parser(
+        "engagement", help="neighbor/comment-habit candidate planning"
+    )
+    engagement_sub = engagement_parser.add_subparsers(dest="engagement_command", required=True)
+    engagement_import = engagement_sub.add_parser("import", help="import candidates JSON")
+    engagement_import.add_argument("file")
+    engagement_import.set_defaults(func=cmd_engagement_import)
+    engagement_sub.add_parser("vet", help="re-vet pool candidates").set_defaults(
+        func=cmd_engagement_vet
+    )
+    engagement_plan = engagement_sub.add_parser("plan", help="make a daily engagement plan")
+    engagement_plan.add_argument("--date", default=None)
+    engagement_plan.add_argument("--limit", type=int, default=None)
+    engagement_plan.add_argument("--force", action="store_true")
+    engagement_plan.set_defaults(func=cmd_engagement_plan)
+    engagement_record = engagement_sub.add_parser("record", help="record a done/skipped action")
+    engagement_record.add_argument("blog_id")
+    engagement_record.add_argument("--date", required=True)
+    engagement_record.add_argument("--status", choices=["done", "skipped"], required=True)
+    engagement_record.add_argument("--note", default="")
+    engagement_record.set_defaults(func=cmd_engagement_record)
+    engagement_list = engagement_sub.add_parser("list", help="list candidates or actions")
+    engagement_list.add_argument(
+        "--status",
+        choices=["pool", "dropped", "planned", "done", "skipped"],
+        default=None,
+    )
+    engagement_list.set_defaults(func=cmd_engagement_list)
     return parser
 
 
@@ -1417,6 +1704,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except (CLIError, ConfigError, SourceError, ComposeError, CommentError, PersonaError) as exc:
+    except (
+        CLIError,
+        ConfigError,
+        SourceError,
+        ComposeError,
+        CommentError,
+        PersonaError,
+        ExposureError,
+        GrowthError,
+        EngagementError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

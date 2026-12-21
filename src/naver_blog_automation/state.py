@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -931,6 +932,225 @@ class State:
             (reply_id,),
         ).fetchone()
         return dict(row) if row else None
+
+
+    # exposure checks
+
+    def insert_exposure_check(
+        self,
+        check_id: str,
+        query: str,
+        target_url: str,
+        top_n: int,
+        found_rank: int | None,
+        checked_at: str,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO exposure_checks
+                   (check_id, query, target_url, top_n, found_rank, checked_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (check_id, query, target_url, top_n, found_rank, checked_at),
+            )
+
+    def list_exposure_checks(self) -> list[dict]:
+        return self.query("SELECT * FROM exposure_checks ORDER BY checked_at, rowid")
+
+    # growth metrics and snapshots
+
+    def upsert_growth_metrics(self, rows: list[dict]) -> int:
+        now = utc_now_iso()
+        with self.transaction():
+            for row in rows:
+                metric_id = "gm-" + hashlib.sha256(
+                    (row["date"] + "\n" + row["url"]).encode("utf-8")
+                ).hexdigest()[:16]
+                self._conn.execute(
+                    """INSERT INTO growth_metrics
+                       (metric_id, date, post_id, url, title, views, likes, comments,
+                        imported_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(date, url) DO UPDATE SET
+                         post_id = excluded.post_id,
+                         title = excluded.title,
+                         views = excluded.views,
+                         likes = excluded.likes,
+                         comments = excluded.comments,
+                         imported_at = excluded.imported_at""",
+                    (
+                        metric_id,
+                        row["date"],
+                        row.get("post_id"),
+                        row["url"],
+                        row.get("title"),
+                        row.get("views"),
+                        row.get("likes"),
+                        row.get("comments"),
+                        now,
+                    ),
+                )
+        return len(rows)
+
+    def list_growth_metrics(self) -> list[dict]:
+        return self.query("SELECT * FROM growth_metrics ORDER BY date, url")
+
+    def save_growth_snapshot(self, day: str, snapshot: dict) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO growth_snapshots (snapshot_date, data_json, created_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(snapshot_date) DO UPDATE SET
+                     data_json = excluded.data_json,
+                     created_at = excluded.created_at""",
+                (day, json.dumps(snapshot, ensure_ascii=False, sort_keys=True), utc_now_iso()),
+            )
+
+    def get_growth_snapshot(self, day: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT data_json FROM growth_snapshots WHERE snapshot_date = ?", (day,)
+        ).fetchone()
+        return json.loads(row["data_json"]) if row else None
+
+    # engagement candidates and actions
+
+    @staticmethod
+    def _engagement_candidate_from_row(row: dict) -> dict:
+        data = dict(row)
+        data["tags"] = json.loads(data.pop("tags_json") or "[]")
+        data["business"] = bool(data["business"])
+        data["ads"] = bool(data["ads"])
+        data["commented_on_us"] = int(data.get("commented_on_us") or 0)
+        return data
+
+    def upsert_engagement_candidate(self, candidate: dict) -> None:
+        imported_at = candidate.get("imported_at") or utc_now_iso()
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO engagement_candidates
+                   (blog_id, url, name, tags_json, last_post_at, latest_post_url,
+                    latest_post_title, commented_on_us, posts_last_30d, posts_per_day_max,
+                    neighbor_count, business, ads, status, reason, imported_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(blog_id) DO UPDATE SET
+                     url = excluded.url,
+                     name = excluded.name,
+                     tags_json = excluded.tags_json,
+                     last_post_at = excluded.last_post_at,
+                     latest_post_url = excluded.latest_post_url,
+                     latest_post_title = excluded.latest_post_title,
+                     commented_on_us = excluded.commented_on_us,
+                     posts_last_30d = excluded.posts_last_30d,
+                     posts_per_day_max = excluded.posts_per_day_max,
+                     neighbor_count = excluded.neighbor_count,
+                     business = excluded.business,
+                     ads = excluded.ads,
+                     status = excluded.status,
+                     reason = excluded.reason,
+                     imported_at = excluded.imported_at""",
+                (
+                    candidate["blog_id"],
+                    candidate["url"],
+                    candidate.get("name"),
+                    json.dumps(candidate.get("tags") or [], ensure_ascii=False),
+                    candidate.get("last_post_at"),
+                    candidate.get("latest_post_url"),
+                    candidate.get("latest_post_title"),
+                    int(candidate.get("commented_on_us") or 0),
+                    candidate.get("posts_last_30d"),
+                    candidate.get("posts_per_day_max"),
+                    candidate.get("neighbor_count"),
+                    1 if candidate.get("business") else 0,
+                    1 if candidate.get("ads") else 0,
+                    candidate.get("status", "pool"),
+                    candidate.get("reason") or "",
+                    imported_at,
+                ),
+            )
+
+    def get_engagement_candidate(self, blog_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM engagement_candidates WHERE blog_id = ?", (blog_id,)
+        ).fetchone()
+        return self._engagement_candidate_from_row(dict(row)) if row else None
+
+    def list_engagement_candidates(self, status: str | None = None) -> list[dict]:
+        if status is None:
+            rows = self.query("SELECT * FROM engagement_candidates ORDER BY blog_id")
+        else:
+            rows = self.query(
+                "SELECT * FROM engagement_candidates WHERE status = ? ORDER BY blog_id",
+                (status,),
+            )
+        return [self._engagement_candidate_from_row(row) for row in rows]
+
+    def set_engagement_candidate_status(self, blog_id: str, status: str, reason: str) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE engagement_candidates SET status = ?, reason = ? WHERE blog_id = ?",
+                (status, reason, blog_id),
+            )
+
+    def add_engagement_action(
+        self,
+        action_id: str,
+        blog_id: str,
+        day: str,
+        kind: str,
+        reason: str,
+        status: str = "planned",
+        created_at: str | None = None,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO engagement_actions
+                   (action_id, blog_id, day, kind, reason, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (action_id, blog_id, day, kind, reason, status, created_at or utc_now_iso()),
+            )
+
+    def get_engagement_action(self, action_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM engagement_actions WHERE action_id = ?", (action_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_engagement_action_for_day(self, blog_id: str, day: str) -> dict | None:
+        row = self._conn.execute(
+            """SELECT * FROM engagement_actions WHERE blog_id = ? AND day = ?
+               ORDER BY CASE status WHEN 'planned' THEN 0 ELSE 1 END, created_at
+               LIMIT 1""",
+            (blog_id, day),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_engagement_actions(self, day: str | None = None) -> list[dict]:
+        if day is None:
+            return self.query("SELECT * FROM engagement_actions ORDER BY day, blog_id, action_id")
+        return self.query(
+            "SELECT * FROM engagement_actions WHERE day = ? ORDER BY blog_id, action_id",
+            (day,),
+        )
+
+    def update_engagement_action(
+        self, action_id: str, status: str, reason: str | None = None
+    ) -> None:
+        with self.transaction():
+            if reason is None:
+                self._conn.execute(
+                    "UPDATE engagement_actions SET status = ? WHERE action_id = ?",
+                    (status, action_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE engagement_actions SET status = ?, reason = ? WHERE action_id = ?",
+                    (status, reason, action_id),
+                )
+
+    def delete_engagement_actions(self, day: str, status: str = "planned") -> None:
+        with self.transaction():
+            self._conn.execute(
+                "DELETE FROM engagement_actions WHERE day = ? AND status = ?", (day, status)
+            )
 
 
 class RunLock:

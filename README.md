@@ -167,3 +167,44 @@ uv run naver-blog comments stats
 - **검증 상태(v0.2):** 페르소나·댓글 기능은 로컬 모의 댓글 페이지(`tests/fixtures/mock_comment.html`)와 가짜 LLM 전송으로만 검증되었습니다. 실제 네이버 댓글 DOM·등록 화면은 미검증이며, 실제 사용 전 자기 블로그에서 `--rehearse`로 먼저 확인하세요.
 
 **English (v0.2 short).** v0.2 adds personas and comments. `persona extract/show/list/use` builds a deterministic Korean style profile from sample posts (endings, lengths, emoji/punctuation rates, structure, forbidden/identity terms) with optional LLM enrichment; `draft --persona NAME` or the active persona injects a blog-only slice into post prompts, while comment/reply prompts get only tone, endings, emoji rate, forbidden/identity terms and comment rules. Identity leaks refuse generation (`persona_identity_leak`). `comments import/collect/list/show/draft/approve/reject/post/verify/stats` triages comments (`question`/`praise`/`spam`/`other`, spam skipped), drafts polite Korean replies with markup stripped and no links (`comment_link_forbidden`, `comment_polite_guard`, `comment_empty`), stores pending replies with a digest-bound approval, and posts once through loopback CDP after `--dry-run`/`--rehearse`. Conservative defaults: 10 posted replies per KST day (`comment_daily_cap_reached`), 5 minutes between posts (`comment_interval_not_elapsed`), 50 pending backlog (`comment_backlog_cap_reached`), once-only attempts with no auto-retry after submit (`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), and `comments.lock` (`comment_lock_busy`). No auto-follow or mass commenting; v0.2 is mock-verified only and live Naver comment posting remains unverified.
+
+## v0.2 추가: 검색 노출·성장 리포트·교류 계획
+
+**검색 노출 (`exposure`).** 네이버 블로그 검색 탭 결과를 읽기 전용 HTTP로 가져와 대상 글의 순위를 확인하고 `exposure_checks`에 기록합니다. 결과 URL은 `https://blog.naver.com/<id>/<log_no>`로 정규화하며, 데스크톱·모바일(`m.blog.naver.com`)·`PostView.naver?blogId=...&logNo=...` 형식을 지원합니다. 검색 결과에서 대상 글이 상위 N개 밖이면 `exposure_missing` 경고 알림을 보냅니다.
+
+```bash
+uv run naver-blog exposure check --query "검색어" --url https://blog.naver.com/<id>/<log_no> --dry-run
+uv run naver-blog exposure check --query "검색어" --post-id <post_id> --top-n 30
+```
+
+- 기본값: `exposure.top_n: 30`, `exposure.delay_seconds: 2.0`(검색어 사이 대기). `--dry-run`은 HTTP 요청과 DB 쓰기를 하지 않습니다.
+- 읽기 전용이며 로그인·쿠키를 사용하지 않습니다.
+
+**성장 리포트 (`growth`).** 운영자가 내보낸 조회·공감·댓글 지표를 가져와(`growth_metrics`, `(date,url)` 기준 upsert) 상태 기반 스냅샷과 Markdown/HTML/JSON 리포트를 만듭니다. 스냅샷에는 초안 상태, 기간 내 발행 시도/검증 결과, 댓글 답글/시도, 노출 검사(횟수·노출·최고 순위·적중률), 기간 내 지표 합계(조회·공감·댓글, NULL 제외)와 조회수 상위 글이 포함됩니다.
+
+```bash
+uv run naver-blog growth import metrics.json
+uv run naver-blog growth snapshot --day 2026-01-15 --days 30
+uv run naver-blog growth report --days 30 --format md
+uv run naver-blog growth report --format html --out growth.html
+```
+
+- 기본값: `growth.default_days: 30`. 네이버 조회수는 공개 API로 제공되지 않으므로 지표는 운영자가 직접 가져온 파일만 사용합니다.
+- 지표 입력은 로컬에만 저장되며, 리포트는 스냅샷 값을 그대로 사용합니다(날짜를 추측하지 않음). HTML 리포트는 자체 완결형이며 스크립트·외부 네트워크 자원이 없고 값을 이스케이프합니다.
+
+**교류 계획 (`engagement`).** 이웃/교류 후보를 가져와 규칙으로 걸러내고(vetting), 유입 댓글·관심 태그·최신성 순으로 하루 계획을 제안합니다. 계획은 제안일 뿐 자동 방문·팔로우·댓글은 하지 않습니다. 실제 댓글은 반드시 `comments` 승인 게이트와 상한을 거칩니다.
+
+```bash
+uv run naver-blog engagement import candidates.json
+uv run naver-blog engagement vet
+uv run naver-blog engagement plan --date 2026-01-15 --limit 5
+uv run naver-blog engagement record <blog_id> --date 2026-01-15 --status done --note "댓글 남김"
+uv run naver-blog engagement list --status planned
+```
+
+- 기본값: `engagement.max_actions_per_day: 5`, `engagement.cooldown_days: 14`, `engagement.focus_tags: []`.
+- 거르기 이유: `blank`, `self_blog`, `inactive`(최근 글 14일 초과), `low_activity`(30일 4건 미만), `burst`(하루 최대 5건 이상), `farm`(이웃 5000명 이상), `business`, `ad`. 선택 필드가 없으면 거르지 않습니다.
+- `plan`은 같은 날짜에 멱등하며 `--force`로 다시 계산합니다. 이미 그날 `done`/`skipped`로 기록한 실행 수도 일일 상한에 포함하고, 최근 `cooldown_days` 안에 교류한 블로그는 제외합니다.
+- **검증 상태(v0.2):** 노출·성장·교류 기능은 로컬 fixture와 모의 HTTP 전송으로만 검증되었으며 실제 네이버 검색 결과 페이지·계정 환경에서는 미검증입니다.
+
+**English (v0.2 additions).** `exposure check` fetches Naver blog-tab search results read-only (no login), parses desktop, mobile and `logNo` links into canonical `https://blog.naver.com/<id>/<log_no>` URLs, records ranks in `exposure_checks`, paces queries by `exposure.delay_seconds` (default 2.0), and sends an `exposure_missing` warning when the target is outside `exposure.top_n` (default 30); `--dry-run` makes no HTTP calls or writes. `growth import/snapshot/report` upserts owner-exported `{date,url,views,likes,comments}` metrics (Naver view counts are not public), builds deterministic windowed snapshots from local state (drafts, publish attempts/outcomes, comment replies/attempts, exposure stats, metric sums, top posts), saves them by day, and renders Markdown, self-contained escaped HTML, or JSON reports without scripts or network assets. `engagement import/vet/plan/record/list` vets neighbor candidates deterministically (`blank`, `self_blog`, `inactive`, `low_activity`, `burst`, `farm`, `business`, `ad`; missing optional fields never fail), ranks the daily plan by inbound comments, case-insensitive tag overlap, recency, then blog id, respects `engagement.max_actions_per_day` (default 5) and `engagement.cooldown_days` (default 14) with per-day idempotency (`--force` recomputes), and records `done`/`skipped` actions toward the daily cap. Engagement is planning/proposal only: no auto-visit, auto-follow, or auto-comment; any reply still goes through the comments approval gate and caps. Metrics stay local. The new features are verified against fixtures and mocks only; live Naver search pages remain unverified.
