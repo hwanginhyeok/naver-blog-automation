@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>Mock Naver Blog Comment Page</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: #fff; color: #111; }
+    ul { list-style: none; padding: 0; }
+    li.comment { border-bottom: 1px solid #eee; padding: 8px 0; }
+    [data-role="comment-author"] { font-weight: 700; margin-right: 6px; }
+    .comment-form { border: 1px solid #ccc; padding: 8px; margin-top: 12px; }
+    [data-role="comment-input"] { border: 1px solid #aaa; min-height: 44px; padding: 6px; margin: 6px 0; }
+    .se-placeholder { color: #888; font-size: 13px; }
+    [data-role="comment-error"] { color: #a00; margin-top: 8px; }
+    [data-role="comment-login-required"] { color: #a00; margin-top: 8px; }
+    .login-form { border: 2px solid #a00; padding: 10px; margin-bottom: 10px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body data-blog-id="demo-blog">
+  <div id="login-host"></div>
+  <article class="post">
+    <h1 data-post-title>예시 게시글</h1>
+    <ul data-role="comment-list">
+      <li class="comment" data-comment-id="c-100">
+        <span data-role="comment-author">독자A</span>
+        <span data-role="comment-text">질문입니다. 어떻게 하나요?</span>
+      </li>
+      <li class="comment" data-comment-id="c-101">
+        <span data-role="comment-author">독자B</span>
+        <span data-role="comment-text">좋은 정보 감사합니다!</span>
+      </li>
+      <li class="comment" data-comment-id="c-102">
+        <span data-role="comment-author">광고봇</span>
+        <span data-role="comment-text">무료 상담 https://spam.example.com</span>
+      </li>
+    </ul>
+
+    <ul data-role="comment-posted-list"></ul>
+
+    <div class="comment-form">
+      <div data-role="comment-hint" class="se-placeholder">댓글을 입력하세요</div>
+      <div data-role="comment-input" class="se-text-paragraph" contenteditable="true"></div>
+      <button type="button" data-role="comment-submit" disabled>등록</button>
+    </div>
+    <div data-role="comment-login-required" hidden>로그인이 필요합니다</div>
+    <div data-role="comment-error" data-comment-error="" hidden></div>
+  </article>
+
+  <script>
+  (function () {
+    "use strict";
+    var params = new URLSearchParams(window.location.search);
+    var mock = {
+      insertTextCalls: 0,
+      submitCalls: 0,
+      submitClicks: 0,
+      enterSubmitAttempts: 0,
+      posted: []
+    };
+    window.__mock = mock;
+    function syncMock() {
+      document.body.dataset.insertTextCalls = String(mock.insertTextCalls);
+      document.body.dataset.submitClicks = String(mock.submitClicks);
+      document.body.dataset.submitCalls = String(mock.submitCalls);
+    }
+    syncMock();
+
+    var box = document.querySelector('[data-role="comment-input"]');
+    var hint = document.querySelector('[data-role="comment-hint"]');
+    var button = document.querySelector('[data-role="comment-submit"]');
+    var errorBox = document.querySelector('[data-role="comment-error"]');
+    var postedList = document.querySelector('[data-role="comment-posted-list"]');
+    var loginFeedback = document.querySelector('[data-role="comment-login-required"]');
+    var loggedOut = params.get("login_required") === "1" || params.get("logged_out") === "1";
+
+    function boxText() {
+      return String(box.innerText || "").replace(/\u200b/g, "").trim();
+    }
+
+    function syncState() {
+      var hasText = boxText().length > 0;
+      hint.hidden = hasText;
+      if (!loggedOut) {
+        button.disabled = !hasText;
+      } else {
+        button.disabled = false;
+      }
+    }
+
+    function focusEnd(el) {
+      el.focus();
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    function isEmojiStart(text) {
+      try {
+        var m = text.match(/^(?:\p{Extended_Pictographic})(?:\uFE0F|\u200D\p{Extended_Pictographic})*/u);
+        return m ? m[0] : "";
+      } catch (e) {
+        return "";
+      }
+    }
+
+    function insertAtCaret(el, text) {
+      var sel = window.getSelection();
+      if (sel && sel.rangeCount && el.contains(sel.anchorNode)) {
+        var range = sel.getRangeAt(0);
+        range.deleteContents();
+        var node = document.createTextNode(text);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        el.appendChild(document.createTextNode(text));
+      }
+    }
+
+    // insertText quirks: \n dropped, leading emoji truncates to the emoji run.
+    document.addEventListener("beforeinput", function (event) {
+      var target = event.target;
+      if (!target || !target.isContentEditable) { return; }
+      if (event.inputType !== "insertText") { return; }
+      event.preventDefault();
+      mock.insertTextCalls += 1;
+      syncMock();
+      var text = String(event.data || "");
+      text = text.replace(/[\r\n]+/g, "");
+      var emoji = isEmojiStart(text);
+      if (emoji && text.length > emoji.length) {
+        text = emoji;
+      }
+      if (!text) { syncState(); return; }
+      insertAtCaret(target, text);
+      syncState();
+    });
+
+    function submitComment() {
+      mock.submitCalls += 1;
+      mock.submitClicks += 1;
+      syncMock();
+      var text = boxText();
+      if (!text) { return; }
+      if (loggedOut) {
+        loginFeedback.hidden = false;
+        errorBox.hidden = false;
+        errorBox.dataset.commentError = "login_required";
+        errorBox.textContent = "로그인이 필요합니다";
+        return;
+      }
+      if (params.get("fail_after_submit") === "1") {
+        errorBox.hidden = false;
+        errorBox.dataset.commentError = "simulated failure after submit";
+        errorBox.textContent = "simulated failure after submit";
+        return;
+      }
+      var item = document.createElement("li");
+      item.className = "comment";
+      item.dataset.commentId = "posted-" + (mock.posted.length + 1);
+      item.dataset.role = "comment-posted";
+      var author = document.createElement("span");
+      author.dataset.role = "comment-author";
+      author.textContent = "나";
+      var span = document.createElement("span");
+      span.dataset.role = "comment-posted-text";
+      span.textContent = text;
+      item.appendChild(author);
+      item.appendChild(span);
+      postedList.appendChild(item);
+      mock.posted.push(text);
+      document.body.dataset.posted = JSON.stringify(mock.posted);
+      box.textContent = "";
+      syncState();
+      focusEnd(box);
+    }
+
+    button.addEventListener("click", function () {
+      if (button.disabled) { return; }
+      submitComment();
+    });
+
+    document.addEventListener("keydown", function (event) {
+      var target = event.target;
+      if (!target || !target.isContentEditable) { return; }
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        mock.enterSubmitAttempts += 1;
+        if (boxText().length > 0) {
+          submitComment();
+        }
+      }
+    });
+
+    if (loggedOut) {
+      var host = document.getElementById("login-host");
+      host.innerHTML = '<form class="login-form" action="/login"><label>비밀번호 <input type="password" name="pw"></label></form>';
+      loginFeedback.hidden = false;
+    }
+
+    syncState();
+    if (!loggedOut) { focusEnd(box); }
+  })();
+  </script>
+</body>
+</html>

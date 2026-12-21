@@ -10,7 +10,7 @@ from typing import Any, Self
 
 from .models import Approval, Item, Topic, utc_now_iso
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIGRATION_1 = [
     """CREATE TABLE IF NOT EXISTS items (
@@ -93,6 +93,101 @@ MIGRATION_1 = [
     )""",
 ]
 
+MIGRATION_2 = [
+    """CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS personas (
+        name TEXT PRIMARY KEY,
+        profile_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS comments (
+        comment_id TEXT NOT NULL,
+        post_url TEXT NOT NULL,
+        post_id TEXT,
+        author TEXT,
+        text TEXT NOT NULL,
+        topic_class TEXT NOT NULL,
+        status TEXT NOT NULL,
+        discovered_at TEXT NOT NULL,
+        PRIMARY KEY (post_url, comment_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS comment_replies (
+        reply_id TEXT PRIMARY KEY,
+        comment_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS comment_attempts (
+        attempt_id TEXT PRIMARY KEY,
+        reply_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        status TEXT NOT NULL,
+        target_url TEXT,
+        error TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS exposure_checks (
+        check_id TEXT PRIMARY KEY,
+        query TEXT NOT NULL,
+        target_url TEXT NOT NULL,
+        top_n INTEGER NOT NULL,
+        found_rank INTEGER,
+        checked_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS growth_metrics (
+        metric_id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        post_id TEXT,
+        url TEXT NOT NULL,
+        title TEXT,
+        views INTEGER DEFAULT 0,
+        likes INTEGER DEFAULT 0,
+        comments INTEGER DEFAULT 0,
+        imported_at TEXT NOT NULL,
+        UNIQUE (date, url)
+    )""",
+    """CREATE TABLE IF NOT EXISTS growth_snapshots (
+        snapshot_date TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS engagement_candidates (
+        blog_id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        name TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        last_post_at TEXT,
+        latest_post_url TEXT,
+        latest_post_title TEXT,
+        commented_on_us INTEGER DEFAULT 0,
+        posts_last_30d INTEGER,
+        posts_per_day_max REAL,
+        neighbor_count INTEGER,
+        business INTEGER DEFAULT 0,
+        ads INTEGER DEFAULT 0,
+        status TEXT NOT NULL,
+        reason TEXT,
+        imported_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS engagement_actions (
+        action_id TEXT PRIMARY KEY,
+        blog_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        reason TEXT,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+]
+
 TABLES = (
     "items",
     "topics",
@@ -103,6 +198,16 @@ TABLES = (
     "publish_attempts",
     "outcomes",
     "runs",
+    "settings",
+    "personas",
+    "comments",
+    "comment_replies",
+    "comment_attempts",
+    "exposure_checks",
+    "growth_metrics",
+    "growth_snapshots",
+    "engagement_candidates",
+    "engagement_actions",
 )
 
 
@@ -156,7 +261,13 @@ class State:
             with self.transaction():
                 for statement in MIGRATION_1:
                     self._conn.execute(statement)
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                self._conn.execute("PRAGMA user_version = 1")
+            version = 1
+        if version < 2:
+            with self.transaction():
+                for statement in MIGRATION_2:
+                    self._conn.execute(statement)
+                self._conn.execute("PRAGMA user_version = 2")
 
     def query(self, sql: str, params: tuple = ()) -> list[dict]:
         return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
@@ -567,6 +678,259 @@ class State:
             with (self.runs_dir / "runs.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
         return rid
+
+    # settings
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return default
+        raw = row["value"]
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return raw
+
+    def set_setting(self, key: str, value: Any) -> None:
+        encoded = json.dumps(value, ensure_ascii=False)
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO settings (key, value) VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                (key, encoded),
+            )
+
+    def delete_setting(self, key: str) -> None:
+        with self.transaction():
+            self._conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+    # personas
+
+    def save_persona(self, name: str, profile: dict, created_at: str) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO personas (name, profile_json, created_at) VALUES (?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                     profile_json = excluded.profile_json,
+                     created_at = excluded.created_at""",
+                (name, json.dumps(profile, ensure_ascii=False, sort_keys=True), created_at),
+            )
+
+    @staticmethod
+    def _persona_from_row(row: dict) -> dict:
+        return {
+            "name": row["name"],
+            "profile": json.loads(row["profile_json"]),
+            "created_at": row["created_at"],
+        }
+
+    def get_persona(self, name: str) -> dict | None:
+        row = self._conn.execute("SELECT * FROM personas WHERE name = ?", (name,)).fetchone()
+        return self._persona_from_row(dict(row)) if row else None
+
+    def list_personas(self) -> list[dict]:
+        rows = self.query("SELECT * FROM personas ORDER BY name")
+        return [self._persona_from_row(row) for row in rows]
+
+    # comments
+
+    def get_comment(self, comment_id: str, post_url: str | None = None) -> dict | None:
+        if post_url is None:
+            row = self._conn.execute(
+                "SELECT * FROM comments WHERE comment_id = ? ORDER BY post_url LIMIT 1",
+                (comment_id,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT * FROM comments WHERE comment_id = ? AND post_url = ?",
+                (comment_id, post_url),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def insert_comment(
+        self,
+        comment_id: str,
+        post_url: str,
+        text: str,
+        topic_class: str,
+        status: str = "new",
+        *,
+        post_id: str | None = None,
+        author: str | None = None,
+        discovered_at: str | None = None,
+    ) -> bool:
+        with self.transaction():
+            cursor = self._conn.execute(
+                """INSERT OR IGNORE INTO comments
+                   (comment_id, post_url, post_id, author, text, topic_class, status,
+                    discovered_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    comment_id,
+                    post_url,
+                    post_id,
+                    author,
+                    text,
+                    topic_class,
+                    status,
+                    discovered_at or utc_now_iso(),
+                ),
+            )
+        return cursor.rowcount > 0
+
+    def list_comments(self, status: str | None = None) -> list[dict]:
+        if status is None:
+            return self.query(
+                "SELECT * FROM comments ORDER BY discovered_at, post_url, comment_id"
+            )
+        return self.query(
+            "SELECT * FROM comments WHERE status = ? "
+            "ORDER BY discovered_at, post_url, comment_id",
+            (status,),
+        )
+
+    def set_comment_status(self, comment_id: str, status: str, post_url: str | None = None) -> None:
+        with self.transaction():
+            if post_url is None:
+                self._conn.execute(
+                    "UPDATE comments SET status = ? WHERE comment_id = ?", (status, comment_id)
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE comments SET status = ? WHERE comment_id = ? AND post_url = ?",
+                    (status, comment_id, post_url),
+                )
+
+    # comment replies
+
+    def create_comment_reply(
+        self,
+        reply_id: str,
+        comment_id: str,
+        digest: str,
+        text: str,
+        status: str = "pending",
+        created_at: str | None = None,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO comment_replies
+                   (reply_id, comment_id, digest, text, status, note, created_at, decided_at)
+                   VALUES (?, ?, ?, ?, ?, '', ?, NULL)
+                   ON CONFLICT(reply_id) DO UPDATE SET
+                     comment_id = excluded.comment_id,
+                     digest = excluded.digest,
+                     text = excluded.text,
+                     status = excluded.status""",
+                (reply_id, comment_id, digest, text, status, created_at or utc_now_iso()),
+            )
+
+    def get_comment_reply(self, reply_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM comment_replies WHERE reply_id = ?", (reply_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def get_comment_reply_detail(self, reply_id: str) -> dict | None:
+        row = self._conn.execute(
+            """SELECT r.*, c.post_url AS post_url, c.post_id AS post_id,
+                      c.author AS comment_author, c.text AS comment_text,
+                      c.topic_class AS topic_class
+               FROM comment_replies r
+               LEFT JOIN comments c ON c.comment_id = r.comment_id
+               WHERE r.reply_id = ?""",
+            (reply_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def list_comment_replies(self, status: str | None = None) -> list[dict]:
+        if status is None:
+            return self.query("SELECT * FROM comment_replies ORDER BY created_at, reply_id")
+        return self.query(
+            "SELECT * FROM comment_replies WHERE status = ? ORDER BY created_at, reply_id",
+            (status,),
+        )
+
+    def set_comment_reply_status(
+        self,
+        reply_id: str,
+        status: str,
+        note: str = "",
+        decided_at: str | None = None,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """UPDATE comment_replies
+                   SET status = ?, note = ?, decided_at = ?
+                   WHERE reply_id = ?""",
+                (status, note, decided_at or utc_now_iso(), reply_id),
+            )
+
+    # comment attempts
+
+    def create_comment_attempt(
+        self,
+        attempt_id: str,
+        reply_id: str,
+        digest: str,
+        *,
+        status: str = "started",
+        target_url: str | None = None,
+        started_at: str | None = None,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """INSERT INTO comment_attempts
+                   (attempt_id, reply_id, digest, status, target_url, error, started_at,
+                    finished_at)
+                   VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)""",
+                (
+                    attempt_id,
+                    reply_id,
+                    digest,
+                    status,
+                    target_url,
+                    started_at or utc_now_iso(),
+                ),
+            )
+
+    def finish_comment_attempt(
+        self,
+        attempt_id: str,
+        status: str,
+        target_url: str | None = None,
+        error: str | None = None,
+        finished_at: str | None = None,
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                """UPDATE comment_attempts
+                   SET status = ?, target_url = COALESCE(?, target_url),
+                       error = COALESCE(?, error), finished_at = ?
+                   WHERE attempt_id = ?""",
+                (status, target_url, error, finished_at or utc_now_iso(), attempt_id),
+            )
+
+    def get_comment_attempt(self, attempt_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM comment_attempts WHERE attempt_id = ?", (attempt_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def comment_attempts(self, reply_id: str) -> list[dict]:
+        return self.query(
+            "SELECT * FROM comment_attempts WHERE reply_id = ? "
+            "ORDER BY started_at, attempt_id",
+            (reply_id,),
+        )
+
+    def latest_comment_attempt(self, reply_id: str) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM comment_attempts WHERE reply_id = ? "
+            "ORDER BY started_at DESC, attempt_id DESC LIMIT 1",
+            (reply_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
 
 class RunLock:

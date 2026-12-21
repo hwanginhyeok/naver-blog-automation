@@ -19,6 +19,11 @@ EXPECTED_BLOCKS = {
     "schedule",
     "notify",
     "ops",
+    "persona",
+    "comments",
+    "exposure",
+    "growth",
+    "engagement",
 }
 
 
@@ -35,8 +40,8 @@ def _load_check_blocks():
 def test_diagram_block_ids_match_modules():
     module = _load_check_blocks()
     ids = module.diagram_block_ids()
-    assert len(ids) == 14
-    assert len(set(ids)) == 14
+    assert len(ids) == 19
+    assert len(set(ids)) == 19
     assert set(ids) == EXPECTED_BLOCKS
     for block_id in ids:
         assert (ROOT / "src" / "naver_blog_automation" / f"{block_id}.py").is_file()

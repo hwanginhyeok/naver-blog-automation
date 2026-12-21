@@ -1,0 +1,469 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from conftest import fake_chat_response
+
+from naver_blog_automation.cli import main
+from naver_blog_automation.comments import (
+    CommentError,
+    approve_reply,
+    check_comment_caps,
+    classify_comment,
+    comment_reply_digest,
+    draft_replies,
+    draft_reply,
+    import_comments,
+    is_polite_korean,
+    post_reply,
+    queue_reply,
+    reject_reply,
+    require_approved_reply,
+    run_comment_post,
+)
+from naver_blog_automation.config import load_config
+from naver_blog_automation.persona import extract_persona, strip_markup
+from naver_blog_automation.state import RunLock, State
+
+KST = ZoneInfo("Asia/Seoul")
+
+
+def _comment(**overrides) -> dict:
+    data = {
+        "comment_id": "c-1",
+        "post_url": "https://blog.naver.com/demo-blog/100",
+        "author": "독자A",
+        "text": "질문입니다. 어떻게 하나요?",
+    }
+    data.update(overrides)
+    return data
+
+
+def _sequence_transport(responses: list[str]) -> tuple[httpx.MockTransport, dict]:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        index = min(calls["n"], len(responses) - 1)
+        calls["n"] += 1
+        return fake_chat_response(responses[index])
+
+    return httpx.MockTransport(handler), calls
+
+
+def _draft_and_approval(text: str = "감사합니다. 도움이 되었어요.", reply_id: str = "rep-1"):
+    comment_id = "c-1"
+    post_url = "https://blog.naver.com/demo-blog/100"
+    digest = comment_reply_digest(comment_id, post_url, text)
+    draft = {
+        "reply_id": reply_id,
+        "comment_id": comment_id,
+        "post_url": post_url,
+        "text": text,
+        "digest": digest,
+        "status": "approved",
+    }
+    approval = {"reply_id": reply_id, "digest": digest, "status": "approved"}
+    return draft, approval
+
+
+class _EmptyLocator:
+    def count(self):
+        return 0
+
+
+class _LoginPage:
+    def __init__(self, url: str = "https://nid.naver.com/login"):
+        self.url = url
+
+    def locator(self, selector):
+        return _EmptyLocator()
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def is_closed(self):
+        return False
+
+
+def test_classify_comment_categories():
+    assert classify_comment("어떻게 신청하나요?") == "question"
+    assert classify_comment("이거 가능한가요") == "question"
+    assert classify_comment("정말 좋은 정보 감사합니다!") == "praise"
+    assert classify_comment("무료 상담 https://spam.example.com") == "spam"
+    assert classify_comment("010-1234-5678 로 연락 주세요") == "spam"
+    assert classify_comment("광고 문의 합니다") == "spam"
+    assert classify_comment("오늘 다녀왔습니다.") == "other"
+    assert classify_comment("") == "other"
+
+
+def test_polite_korean_validator():
+    assert is_polite_korean("좋은 정보 감사합니다.") is True
+    assert is_polite_korean("정말 좋아요") is True
+    assert is_polite_korean("확인해 보세요!") is True
+    assert is_polite_korean("감사합니다😊") is True
+    assert is_polite_korean("정말 좋아") is False
+    assert is_polite_korean("이 정책은 중요하다.") is False
+    assert is_polite_korean("") is False
+
+
+def test_strip_markup_shared_helper():
+    assert strip_markup("**굵게** <i>기울임</i> `코드`") == "굵게 기울임 코드"
+    assert strip_markup("[H2] 제목 [unknown_03]") == "제목"
+    assert strip_markup("- 하나\n- 둘") == "하나 둘"
+
+
+def test_import_comments_dedupe_spam_and_self_author(cfg_factory):
+    cfg = cfg_factory(blog_id="demo-blog")
+    with State(tmp_path_state(cfg)) as state:
+        items = [
+            _comment(comment_id="c-1"),
+            _comment(comment_id="c-1"),
+            _comment(comment_id="c-2", text="좋은 글 감사합니다!"),
+            _comment(comment_id="c-3", text="무료 상담 https://spam.example.com"),
+            _comment(comment_id="c-4", author="demo-blog", text="제 글 답글입니다."),
+        ]
+        result = import_comments(state, items, cfg=cfg)
+        assert result["imported"] == 2
+        assert result["duplicates"] == 1
+        assert sorted(result["skipped"]) == ["c-3", "c-4"]
+        assert state.get_comment("c-3")["status"] == "skipped"
+        assert state.get_comment("c-3")["topic_class"] == "spam"
+        assert state.get_comment("c-1")["topic_class"] == "question"
+        assert state.get_comment("c-2")["topic_class"] == "praise"
+        again = import_comments(state, [_comment(comment_id="c-1")], cfg=cfg)
+        assert again == {"imported": 0, "duplicates": 1, "skipped": []}
+        with pytest.raises(CommentError) as exc:
+            import_comments(state, [{"comment_id": "x", "post_url": "u"}])
+        assert exc.value.reason == "invalid_comment_item"
+
+
+def tmp_path_state(cfg):
+    return cfg.home / "state.db"
+
+
+def test_draft_reply_good_with_mock_transport(cfg_factory, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    cfg = cfg_factory()
+    transport, calls = _sequence_transport(["좋은 정보 감사합니다."])
+    text = draft_reply(
+        _comment(), "예시 게시글", cfg=cfg, transport=transport
+    )
+    assert text == "좋은 정보 감사합니다."
+    assert calls["n"] == 1
+
+
+def test_draft_reply_polite_retry_then_success(cfg_factory, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    cfg = cfg_factory()
+    transport, calls = _sequence_transport(["정말 좋아", "좋은 정보 감사합니다."])
+    text = draft_reply(_comment(), "예시", cfg=cfg, transport=transport)
+    assert text == "좋은 정보 감사합니다."
+    assert calls["n"] == 2
+
+
+def test_draft_reply_persistent_banmal_raises(cfg_factory, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    cfg = cfg_factory()
+    transport, calls = _sequence_transport(["정말 좋아"])
+    with pytest.raises(CommentError) as exc:
+        draft_reply(_comment(), "예시", cfg=cfg, transport=transport)
+    assert exc.value.reason == "comment_polite_guard"
+    assert calls["n"] == 4
+
+
+def test_draft_reply_link_identity_and_empty_rejected(cfg_factory, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    cfg = cfg_factory()
+    transport, _ = _sequence_transport(["여기를 보세요 https://example.com 입니다"])
+    with pytest.raises(CommentError) as exc:
+        draft_reply(_comment(), "예시", cfg=cfg, transport=transport)
+    assert exc.value.reason == "comment_link_forbidden"
+
+    persona = extract_persona([], name="guard", identity_terms=["secret-blog"])
+    transport, _ = _sequence_transport(["secret-blog에서 왔어요."])
+    with pytest.raises(CommentError) as exc:
+        draft_reply(_comment(), "예시", persona=persona, cfg=cfg, transport=transport)
+    assert exc.value.reason == "persona_identity_leak"
+
+    transport, _ = _sequence_transport(["**__ `` "])
+    with pytest.raises(CommentError) as exc:
+        draft_reply(_comment(), "예시", cfg=cfg, transport=transport)
+    assert exc.value.reason == "comment_empty"
+
+
+def test_draft_reply_strips_markup_and_trims_length(cfg_factory):
+    cfg = cfg_factory(comments={"require_polite": False, "max_length": 220})
+    text = draft_reply(
+        _comment(),
+        "예시",
+        cfg=cfg,
+        llm=lambda messages: "**감사합니다!** <b>좋아요</b>\n- 하나\n- 둘",
+    )
+    assert text == "감사합니다! 좋아요 하나 둘"
+    assert "**" not in text and "<b>" not in text and "- " not in text
+
+    cfg_short = cfg_factory(comments={"require_polite": False, "max_length": 12})
+    long_text = draft_reply(
+        _comment(),
+        "예시",
+        cfg=cfg_short,
+        llm=lambda messages: "정말 감사합니다 오늘도 좋은 하루 보내세요",
+    )
+    assert 0 < len(long_text) <= 12
+
+
+def test_draft_reply_callable_llm_allowed_polite(cfg_factory):
+    cfg = cfg_factory()
+    text = draft_reply(_comment(), "예시", cfg=cfg, llm=lambda messages: "감사합니다.")
+    assert text == "감사합니다."
+
+
+def test_draft_replies_backlog_cap_and_queue(cfg_factory):
+    cfg = cfg_factory(
+        comments={"max_pending": 1, "require_polite": True, "max_length": 220}
+    )
+    with State(tmp_path_state(cfg)) as state:
+        import_comments(
+            state,
+            [_comment(comment_id="c-1"), _comment(comment_id="c-2", text="좋아요 감사합니다!")],
+            cfg=cfg,
+        )
+        results = draft_replies(state, cfg, ids=["c-1"], llm=lambda m: "감사합니다.")
+        assert len(results) == 1
+        assert results[0]["status"] == "pending"
+        assert state.get_comment("c-1")["status"] == "drafted"
+        assert len(state.list_comment_replies(status="pending")) == 1
+
+        with pytest.raises(CommentError) as exc:
+            draft_replies(state, cfg, ids=["c-2"], llm=lambda m: "감사합니다.")
+        assert exc.value.reason == "comment_backlog_cap_reached"
+        assert state.get_comment("c-2")["status"] == "new"
+
+        with pytest.raises(CommentError) as exc:
+            draft_replies(state, cfg, ids=None, llm=lambda m: "감사합니다.", dry_run=True)
+        assert exc.value.reason == "comment_backlog_cap_reached"
+
+
+def test_draft_replies_dry_run_does_not_write(cfg_factory):
+    cfg = cfg_factory(comments={"max_pending": 5, "max_length": 220})
+    with State(tmp_path_state(cfg)) as state:
+        import_comments(state, [_comment(comment_id="c-1")], cfg=cfg)
+        dry = draft_replies(
+            state, cfg, ids=["c-1"], llm=lambda m: "감사합니다.", dry_run=True
+        )
+        assert len(dry) == 1
+        assert dry[0]["status"] == "dry_run"
+        assert dry[0]["text"] == "감사합니다."
+        assert state.count("comment_replies") == 0
+        assert state.get_comment("c-1")["status"] == "new"
+
+
+def test_digest_approval_reject_and_require(cfg_factory):
+    cfg = cfg_factory()
+    with State(tmp_path_state(cfg)) as state:
+        import_comments(state, [_comment()], cfg=cfg)
+        with pytest.raises(CommentError) as exc:
+            queue_reply(state, "missing", "감사합니다.")
+        assert exc.value.reason == "comment_not_found"
+        reply = queue_reply(state, "c-1", "감사합니다.")
+        assert reply["status"] == "pending"
+        assert reply["digest"] == comment_reply_digest(
+            "c-1", "https://blog.naver.com/demo-blog/100", "감사합니다."
+        )
+        with pytest.raises(CommentError) as exc:
+            approve_reply(state, reply["reply_id"], "wrong")
+        assert exc.value.reason == "digest_mismatch"
+        with pytest.raises(CommentError) as exc:
+            require_approved_reply(state, reply["reply_id"])
+        assert exc.value.reason == "not_approved"
+        approved = approve_reply(state, reply["reply_id"], reply["digest"])
+        assert approved["status"] == "approved"
+        assert approved["decided_at"]
+        assert require_approved_reply(state, reply["reply_id"])["digest"] == reply["digest"]
+        rejected = reject_reply(state, reply["reply_id"], "not needed")
+        assert rejected["status"] == "rejected"
+        assert rejected["note"] == "not needed"
+        with pytest.raises(CommentError) as exc:
+            reject_reply(state, "missing", "x")
+        assert exc.value.reason == "reply_not_found"
+
+
+def _add_attempt(state: State, attempt_id: str, reply_id: str, status: str, stamp: str) -> None:
+    state.create_comment_attempt(attempt_id, reply_id, "digest", started_at=stamp)
+    state.finish_comment_attempt(
+        attempt_id, status, finished_at=stamp if status == "posted" else None
+    )
+
+
+def test_check_comment_caps_daily_kst_and_interval(cfg_factory):
+    cfg = cfg_factory(
+        comments={"max_per_day": 2, "min_interval_seconds": 0, "max_pending": 50}
+    )
+    with State(cfg.home / "daily.db") as state:
+        _add_attempt(state, "a1", "r1", "posted", "2026-01-04T15:10:00+00:00")
+        _add_attempt(state, "a2", "r2", "posted", "2026-01-04T14:50:00+00:00")
+        now = datetime(2026, 1, 5, 0, 30, tzinfo=KST)
+        check_comment_caps(state, cfg, now=now)
+        _add_attempt(state, "a3", "r3", "posted", "2026-01-04T15:20:00+00:00")
+        with pytest.raises(CommentError) as exc:
+            check_comment_caps(state, cfg, now=now)
+        assert exc.value.reason == "comment_daily_cap_reached"
+
+    cfg_interval = cfg_factory(
+        comments={"max_per_day": 10, "min_interval_seconds": 300, "max_pending": 50}
+    )
+    with State(cfg.home / "interval.db") as state:
+        _add_attempt(state, "a1", "r1", "posted", "2026-01-05T01:00:00+09:00")
+        with pytest.raises(CommentError) as exc:
+            check_comment_caps(
+                state, cfg_interval, now=datetime(2026, 1, 5, 1, 2, tzinfo=KST)
+            )
+        assert exc.value.reason == "comment_interval_not_elapsed"
+        check_comment_caps(
+            state, cfg_interval, now=datetime(2026, 1, 5, 1, 6, tzinfo=KST)
+        )
+
+
+def test_check_comment_caps_pending_backlog(cfg_factory):
+    cfg = cfg_factory(
+        comments={"max_per_day": 10, "min_interval_seconds": 0, "max_pending": 1}
+    )
+    with State(tmp_path_state(cfg)) as state:
+        import_comments(state, [_comment()], cfg=cfg)
+        queue_reply(state, "c-1", "감사합니다.")
+        with pytest.raises(CommentError) as exc:
+            check_comment_caps(state, cfg, now=datetime(2030, 1, 1, tzinfo=KST))
+        assert exc.value.reason == "comment_backlog_cap_reached"
+
+
+def test_once_only_attempt_guards_and_failed_retry(cfg_factory):
+    cfg = cfg_factory(comments={"max_per_day": 10, "min_interval_seconds": 0})
+    with State(tmp_path_state(cfg)) as state:
+        draft, approval = _draft_and_approval()
+        page = _LoginPage()
+
+        state.create_comment_attempt("a1", "rep-1", draft["digest"])
+        state.finish_comment_attempt("a1", "posted", target_url=draft["post_url"])
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, approval, cfg, state)
+        assert exc.value.reason == "comment_already_posted"
+
+        draft2, approval2 = _draft_and_approval(reply_id="rep-2")
+        state.create_comment_attempt("a2", "rep-2", draft2["digest"])
+        state.finish_comment_attempt("a2", "unknown", error="boom")
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft2, approval2, cfg, state)
+        assert exc.value.reason == "comment_outcome_unknown"
+
+        draft3, approval3 = _draft_and_approval(reply_id="rep-3")
+        state.create_comment_attempt("a3", "rep-3", draft3["digest"])
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft3, approval3, cfg, state)
+        assert exc.value.reason == "comment_in_progress"
+
+        draft4, approval4 = _draft_and_approval(reply_id="rep-4")
+        state.create_comment_attempt("a4", "rep-4", draft4["digest"])
+        state.finish_comment_attempt("a4", "failed", error="pre-click failure")
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft4, approval4, cfg, state)
+        assert exc.value.reason == "naver_login_required"
+        attempts = state.comment_attempts("rep-4")
+        assert len(attempts) == 2
+        assert attempts[-1]["status"] == "failed"
+
+
+def test_post_reply_requires_approved_digest(cfg_factory):
+    cfg = cfg_factory()
+    with State(tmp_path_state(cfg)) as state:
+        draft, approval = _draft_and_approval()
+        page = _LoginPage()
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, None, cfg, state)
+        assert exc.value.reason == "not_approved"
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, {**approval, "digest": "bad"}, cfg, state)
+        assert exc.value.reason == "digest_mismatch"
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, {**approval, "status": "pending"}, cfg, state)
+        assert exc.value.reason == "not_approved"
+
+
+def test_run_comment_post_lock_busy_no_browser(cfg_factory, monkeypatch):
+    cfg = cfg_factory(comments={"max_per_day": 10, "min_interval_seconds": 0})
+    with State(tmp_path_state(cfg)) as state:
+        draft, approval = _draft_and_approval()
+
+        def fail_attach(endpoint):
+            raise AssertionError("browser must not be attached when lock is busy")
+
+        monkeypatch.setattr("naver_blog_automation.browser.attach", fail_attach)
+        with RunLock(cfg.home / "comments.lock"), pytest.raises(CommentError) as exc:
+            run_comment_post(cfg, state, draft, approval, mode="post")
+        assert exc.value.reason == "comment_lock_busy"
+
+
+def test_comments_cli_smoke(temp_home, capsys):
+    assert main(["init"]) == 0
+    capsys.readouterr()
+    comments_file = temp_home / "comments.json"
+    comments_file.write_text(
+        json.dumps(
+            [
+                _comment(comment_id="c-1"),
+                _comment(comment_id="c-2", text="좋은 정보 감사합니다!"),
+                _comment(comment_id="c-3", text="무료 상담 https://spam.example.com"),
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    assert main(["comments", "import", str(comments_file)]) == 0
+    out = capsys.readouterr().out
+    assert "imported=2" in out
+    assert "skipped=1" in out
+    assert main(["comments", "list"]) == 0
+    assert "c-1" in capsys.readouterr().out
+    assert main(["comments", "list", "--status", "skipped"]) == 0
+    assert "c-3" in capsys.readouterr().out
+    assert main(["comments", "draft", "--all", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would draft comment=c-1" in out
+    assert "would draft comment=c-2" in out
+    assert "c-3" not in out
+
+    assert main(["comments", "collect", "--post-url", "https://blog.naver.com/demo-blog/100",
+                 "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "dry-run" in out
+    assert "no browser opened" in out
+
+    cfg = load_config()
+    with State(cfg.state_path) as state:
+        reply = queue_reply(state, "c-1", "감사합니다. 좋은 정보였어요.")
+    reply_id = reply["reply_id"]
+    digest = reply["digest"]
+
+    assert main(["comments", "show", reply_id]) == 0
+    assert "감사합니다." in capsys.readouterr().out
+    assert main(["comments", "approve", reply_id, "--digest", "wrong"]) == 1
+    assert "digest_mismatch" in capsys.readouterr().err
+    assert main(["comments", "post", reply_id, "--dry-run"]) == 1
+    assert "not_approved" in capsys.readouterr().err
+    assert main(["comments", "approve", reply_id, "--digest", digest]) == 0
+    assert "approved" in capsys.readouterr().out
+    assert main(["comments", "post", reply_id, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "dry-run" in out
+    assert "no changes made" in out
+    assert main(["comments", "verify", reply_id]) == 1
+    assert "no_comment_attempt" in capsys.readouterr().err
+    assert main(["comments", "stats"]) == 0
+    out = capsys.readouterr().out
+    assert "comments: 3" in out
+    assert "replies: 1" in out
+    assert main(["comments", "reject", reply_id, "--note", "skip"]) == 0
+    assert "rejected" in capsys.readouterr().out

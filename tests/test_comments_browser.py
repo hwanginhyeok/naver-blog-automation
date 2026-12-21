@@ -1,0 +1,313 @@
+# ruff: noqa: BLE001, S110
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import naver_blog_automation.comments as comments_mod
+from naver_blog_automation.comments import (
+    CommentError,
+    collect_comments,
+    comment_readback,
+    comment_reply_digest,
+    compare_comment_readback,
+    compose_reply,
+    import_comments,
+    post_reply,
+    rehearse_reply,
+    run_comment_post,
+    verify_reply,
+)
+from naver_blog_automation.state import State
+
+pytestmark = pytest.mark.browser
+
+MOCK_COMMENT = Path(__file__).parent / "fixtures" / "mock_comment.html"
+
+
+@pytest.fixture(autouse=True)
+def _require_browser():
+    if os.environ.get("NAVER_BLOG_BROWSER_TESTS") != "1":
+        pytest.skip("browser tests disabled; set NAVER_BLOG_BROWSER_TESTS=1")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        launched = playwright.chromium.launch(headless=True)
+        try:
+            yield launched
+        finally:
+            launched.close()
+
+
+@pytest.fixture
+def page(browser):
+    tab = browser.new_page()
+    try:
+        yield tab
+    finally:
+        try:
+            if not tab.is_closed():
+                tab.close()
+        except Exception:
+            pass
+
+
+def _url(**params: str) -> str:
+    params.setdefault("blog_id", "demo-blog")
+    query = "&".join(f"{key}={value}" for key, value in params.items())
+    return f"{MOCK_COMMENT.resolve().as_uri()}?{query}"
+
+
+def _cfg(cfg_factory, **comment_overrides):
+    comments = {
+        "max_per_day": 10,
+        "min_interval_seconds": 0,
+        "require_polite": True,
+        "max_length": 220,
+        "max_pending": 50,
+        "delay_ms": 10,
+    }
+    comments.update(comment_overrides)
+    return cfg_factory(comments=comments)
+
+
+def _draft(
+    post_url: str,
+    text: str = "감사합니다. 좋은 정보였어요.",
+    reply_id: str = "rep-1",
+    comment_id: str = "c-100",
+) -> dict:
+    digest = comment_reply_digest(comment_id, post_url, text)
+    return {
+        "reply_id": reply_id,
+        "comment_id": comment_id,
+        "post_url": post_url,
+        "text": text,
+        "digest": digest,
+        "status": "approved",
+    }
+
+
+def _approval(draft: dict) -> dict:
+    return {"reply_id": draft["reply_id"], "digest": draft["digest"], "status": "approved"}
+
+
+def _spy_close(monkeypatch, seen: dict):
+    original = comments_mod._close_page_quietly
+
+    def spy(tab):
+        try:
+            seen["mock"] = dict(tab.evaluate("window.__mock"))
+        except Exception:
+            pass
+        original(tab)
+
+    monkeypatch.setattr(comments_mod, "_close_page_quietly", spy)
+
+
+def test_compose_and_readback_mock_quirks(page):
+    page.goto(_url())
+    compose_reply(page, "감사합니다. 좋은 정보였어요.", delay_ms=10)
+    observed = comment_readback(page)
+    assert observed["box_text"] == "감사합니다. 좋은 정보였어요."
+    assert compare_comment_readback("감사합니다. 좋은 정보였어요.", observed) == []
+    mock = page.evaluate("window.__mock")
+    assert mock["insertTextCalls"] >= 1
+    assert mock["submitClicks"] == 0
+
+    compose_reply(page, "😀 감사합니다.", delay_ms=10)
+    observed = comment_readback(page)
+    assert observed["box_text"] == "😀 감사합니다."
+    assert compare_comment_readback("😀 감사합니다.", observed) == []
+
+
+def test_readback_mismatch_refuses_nothing_submitted(page, tmp_path, monkeypatch, cfg_factory):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url)
+    cfg = _cfg(cfg_factory)
+    seen: dict = {}
+    _spy_close(monkeypatch, seen)
+    monkeypatch.setattr(
+        comments_mod,
+        "comment_readback",
+        lambda tab: {"box_text": "바뀐 텍스트", "posted_texts": []},
+    )
+    with State(tmp_path / "state.db") as state:
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        attempts = state.comment_attempts("rep-1")
+    assert exc.value.reason == "comment_readback_mismatch"
+    assert page.is_closed()
+    assert seen["mock"]["submitClicks"] == 0
+    assert attempts and attempts[-1]["status"] == "failed"
+
+
+def test_rehearse_never_submits(page, tmp_path, monkeypatch):
+    page.goto(_url())
+    receipts = tmp_path / "receipts" / "comments" / "rep-rehearse"
+    seen: dict = {}
+    _spy_close(monkeypatch, seen)
+    result = rehearse_reply(
+        page,
+        "감사합니다. 좋은 정보였어요.",
+        delay_ms=10,
+        receipt_dir=receipts,
+    )
+    assert result["ok"] is True
+    assert result["submitted"] is False
+    assert page.is_closed()
+    assert seen["mock"]["submitClicks"] == 0
+    files = sorted(receipts.iterdir())
+    assert any(path.suffix == ".json" for path in files)
+    assert any(path.suffix == ".png" for path in files)
+    payload = json.loads(next(path for path in files if path.suffix == ".json").read_text())
+    assert payload["submitted"] is False
+
+
+def test_post_success_verify_receipt_and_second_post_refuses(page, tmp_path, cfg_factory):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-success")
+    cfg = _cfg(cfg_factory)
+    receipts = tmp_path / "receipts" / "comments" / "rep-success"
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=1000
+        )
+        assert record["status"] == "posted"
+        mock = page.evaluate("window.__mock")
+        assert mock["submitClicks"] == 1
+        attempt = state.latest_comment_attempt("rep-success")
+        assert attempt["status"] == "posted"
+        observed = comment_readback(page)
+        assert "감사합니다. 좋은 정보였어요." in observed["posted_texts"]
+
+        outcome = verify_reply(page, post_url, draft, receipts_dir=receipts)
+        assert outcome.status == "verified"
+        assert outcome.receipt_path and Path(outcome.receipt_path).is_file()
+        assert any(path.suffix == ".png" for path in receipts.iterdir())
+
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        assert exc.value.reason == "comment_already_posted"
+        assert page.evaluate("window.__mock")["submitClicks"] == 1
+
+
+def test_failure_after_submit_marks_unknown_and_no_retry(page, tmp_path, cfg_factory):
+    page.goto(_url(fail_after_submit="1"))
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-fail")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=300
+        )
+        assert record["status"] == "unknown"
+        assert record["error"] and "comment_post_failed" in record["error"]
+        mock = page.evaluate("window.__mock")
+        assert mock["submitClicks"] == 1
+        attempt = state.latest_comment_attempt("rep-fail")
+        assert attempt["status"] == "unknown"
+
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        assert exc.value.reason == "comment_outcome_unknown"
+        assert page.evaluate("window.__mock")["submitClicks"] == 1
+
+
+def test_login_required_refuses_before_submit(page, tmp_path, cfg_factory):
+    page.goto(_url(login_required="1"))
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-login")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        attempts = state.comment_attempts("rep-login")
+    assert exc.value.reason == "naver_login_required"
+    assert page.evaluate("window.__mock")["submitClicks"] == 0
+    assert attempts and attempts[-1]["status"] == "failed"
+
+
+def test_collect_from_mock_page_and_import(page, tmp_path, cfg_factory):
+    page.goto(_url())
+    items = collect_comments(page, page.url)
+    assert [item["comment_id"] for item in items] == ["c-100", "c-101", "c-102"]
+    assert items[0]["author"] == "독자A"
+    assert "어떻게" in items[0]["text"]
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        result = import_comments(state, items, cfg=cfg)
+        assert result["imported"] == 2
+        assert result["skipped"] == ["c-102"]
+        assert state.get_comment("c-101")["topic_class"] == "praise"
+
+
+class _FakeWork:
+    def __init__(self, tab):
+        self.page = tab
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_run_comment_post_posts_via_attached_mock_page(page, tmp_path, monkeypatch, cfg_factory):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-run")
+    cfg = _cfg(cfg_factory)
+    work = _FakeWork(page)
+    called = {"attach": 0}
+
+    def fake_attach(endpoint):
+        called["attach"] += 1
+        return work
+
+    monkeypatch.setattr("naver_blog_automation.browser.attach", fake_attach)
+    with State(tmp_path / "state.db") as state:
+        record = run_comment_post(
+            cfg, state, draft, _approval(draft), mode="post", delay_ms=10
+        )
+        attempt = state.latest_comment_attempt("rep-run")
+    assert called["attach"] == 1
+    assert work.closed is True
+    assert record["status"] == "posted"
+    assert attempt["status"] == "posted"
+    assert page.evaluate("window.__mock")["submitClicks"] == 1
+
+
+def test_run_comment_post_rehearse(browser, tmp_path, monkeypatch, cfg_factory):
+    tab = browser.new_page()
+    try:
+        tab.goto(_url())
+        post_url = tab.url
+        draft = _draft(post_url, reply_id="rep-run-rehearse")
+        cfg = _cfg(cfg_factory)
+        work = _FakeWork(tab)
+
+        monkeypatch.setattr(
+            "naver_blog_automation.browser.attach", lambda endpoint: work
+        )
+        with State(tmp_path / "state.db") as state:
+            record = run_comment_post(cfg, state, draft, None, mode="rehearse", delay_ms=10)
+            assert state.count("comment_attempts") == 0
+        assert work.closed is True
+        assert record["status"] == "rehearsed"
+        assert record["receipt_json"] and Path(record["receipt_json"]).is_file()
+        assert record["receipt_png"] and Path(record["receipt_png"]).is_file()
+        assert tab.is_closed()
+    finally:
+        try:
+            if not tab.is_closed():
+                tab.close()
+        except Exception:
+            pass
