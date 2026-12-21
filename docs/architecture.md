@@ -442,9 +442,11 @@ engagement:
 ### State schema v2 (migration 2, additive)
 
 `settings(key, value)`, `personas(name, profile_json, created_at)`,
-`comments(comment_id, post_url, post_id, author, text, topic_class, status, discovered_at)`,
-`comment_replies(reply_id, comment_id, digest, text, status, note, created_at, decided_at)`,
-`comment_attempts(attempt_id, reply_id, digest, status, target_url, error, started_at, finished_at)`,
+`comments(post_url, comment_id, post_id, author, text, topic_class, status, discovered_at)` with
+PRIMARY KEY `(post_url, comment_id)`,
+`comment_replies(reply_id, post_url, comment_id, digest, text, status, note, created_at, decided_at)`,
+`comment_attempts(attempt_id, reply_id, post_url, comment_id, digest, status, posted_comment_id,
+target_url, error, started_at, finished_at)`,
 `exposure_checks(check_id, query, target_url, top_n, found_rank, checked_at)`,
 `growth_metrics(metric_id, date, post_id, url, title, views, likes, comments, imported_at)`,
 `growth_snapshots(snapshot_date, data_json, created_at)`,
@@ -453,9 +455,11 @@ commented_on_us, posts_last_30d, posts_per_day_max, neighbor_count, business, ad
 `engagement_actions(action_id, blog_id, day, kind, reason, status, created_at)`.
 
 Status machines: comment reply `pending` → `approved` | `rejected`; comment attempt `started` →
-`posted` | `failed` | `unknown` (same once-only rules as publish: prior `posted`/`unknown`/`started`
-blocks a new attempt; `failed` before the submit click may retry; lock `comments.lock`). Engagement
-candidate `pool` | `dropped` (+ reason); engagement action `planned` | `done` | `skipped`.
+`posted` | `failed` | `unknown` (once-only per **target comment** `(post_url, comment_id)`: any prior
+`posted`/`unknown`/`started` attempt for that comment blocks queuing/drafting/posting another reply
+for it until a human reconciles, so re-drafting text cannot bypass the guard; `failed` before the
+submit click may retry; lock `comments.lock`). Engagement candidate `pool` | `dropped` (+ reason);
+engagement action `planned` | `done` | `skipped`.
 
 ### Persona contract
 
@@ -489,14 +493,25 @@ candidate `pool` | `dropped` (+ reason); engagement action `planned` | `done` | 
   `sha256(comment_id\npost_url\ntext)`; `approve_reply(state, reply_id, digest)` requires an exact
   digest; backlog cap `max_pending` refuses drafting when full (`comment_backlog_cap_reached`).
 - `post_reply(page, draft, approval, cfg, state)` mirrors `publish`: loopback CDP only, prior
-  attempts guard, `comments.lock` (`comment_lock_busy`), compose into the comment field with the
+  attempts guard **per target comment** `(post_url, comment_id)`, `comments.lock`
+  (`comment_lock_busy`), **select the target comment first** (`select_reply_target(page,
+  comment_id)`: click that comment's reply control / place the reply form under it; missing target
+  refuses `comment_target_not_found` before typing), compose into the reply field with the
   SmartEditor typing quirks (wait delay after insertText, leading emoji as its own run), editor
-  readback compare (`comment_readback_mismatch`), click submit once, wait for it to appear; any
-  failure after submit → `unknown`, no auto-retry. Caps enforced before opening the browser:
-  `comment_daily_cap_reached`, `comment_interval_not_elapsed`.
-- `rehearse_reply(page, draft)` fills and reads back, saves a receipt PNG/JSON, never clicks submit,
-  clears/closes the tab. `verify_reply(driver, post_url, draft)` finds the posted text in the
-  logged-in comment list (public-visible optional), saves `receipts/comments/<reply_id>/`.
+  readback compare (`comment_readback_mismatch`) including the reply target id, record the existing
+  comment ids BEFORE submit, click submit once, then wait for a NEW comment entry (new comment id,
+  exact normalized text, optional author/target) — never a substring hit on an existing comment;
+  store `posted_comment_id` on the attempt. Any failure after submit → `unknown` with no new id,
+  no auto-retry. Caps enforced before opening the browser: `comment_daily_cap_reached`,
+  `comment_interval_not_elapsed`; the KST-day count and interval include both `posted` and
+  `unknown` attempts (conservative; an uncertain submission spends the budget).
+- `rehearse_reply(page, draft)` selects the target comment, fills and reads back, saves a receipt
+  PNG/JSON, never clicks submit, clears/closes the tab. `verify_reply(driver, post_url, draft,
+  posted_comment_id=None)` requires the recorded `posted_comment_id` (from the attempt) and verifies
+  that exact comment entry's text/target/author in the logged-in comment list; without a recorded id
+  it returns `unverified` (or, if the page exposes a uniquely new id, that id must match) — a
+  substring match on pre-existing comments is never `verified`. Saves
+  `receipts/comments/<reply_id>/`.
 - CLI: `comments import FILE`, `comments collect --post-url URL [--dry-run]`, `comments list
   [--status S]`, `comments show <reply_id>`, `comments draft [--comment-id ID | --all] [--dry-run]`,
   `comments approve <reply_id> --digest SHA`, `comments reject <reply_id> --note ...`,
