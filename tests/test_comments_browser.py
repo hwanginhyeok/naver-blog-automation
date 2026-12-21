@@ -19,6 +19,7 @@ from naver_blog_automation.comments import (
     post_reply,
     rehearse_reply,
     run_comment_post,
+    select_reply_target,
     verify_reply,
 )
 from naver_blog_automation.state import State
@@ -114,18 +115,33 @@ def _spy_close(monkeypatch, seen: dict):
 
 def test_compose_and_readback_mock_quirks(page):
     page.goto(_url())
+    select_reply_target(page, "c-100")
+    assert comment_readback(page)["reply_to_comment_id"] == "c-100"
     compose_reply(page, "감사합니다. 좋은 정보였어요.", delay_ms=10)
     observed = comment_readback(page)
     assert observed["box_text"] == "감사합니다. 좋은 정보였어요."
-    assert compare_comment_readback("감사합니다. 좋은 정보였어요.", observed) == []
+    assert observed["reply_to_comment_id"] == "c-100"
+    assert (
+        compare_comment_readback(
+            {"text": "감사합니다. 좋은 정보였어요.", "comment_id": "c-100"}, observed
+        )
+        == []
+    )
     mock = page.evaluate("window.__mock")
     assert mock["insertTextCalls"] >= 1
     assert mock["submitClicks"] == 0
+    assert mock["replyTarget"] == "c-100"
 
-    compose_reply(page, "😀 감사합니다.", delay_ms=10)
+    compose_reply(page, "😀 감사합니다.", comment_id="c-101", delay_ms=10)
     observed = comment_readback(page)
     assert observed["box_text"] == "😀 감사합니다."
-    assert compare_comment_readback("😀 감사합니다.", observed) == []
+    assert observed["reply_to_comment_id"] == "c-101"
+    assert (
+        compare_comment_readback(
+            {"text": "😀 감사합니다.", "comment_id": "c-101"}, observed
+        )
+        == []
+    )
 
 
 def test_readback_mismatch_refuses_nothing_submitted(page, tmp_path, monkeypatch, cfg_factory):
@@ -152,17 +168,20 @@ def test_readback_mismatch_refuses_nothing_submitted(page, tmp_path, monkeypatch
 
 def test_rehearse_never_submits(page, tmp_path, monkeypatch):
     page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-rehearse")
     receipts = tmp_path / "receipts" / "comments" / "rep-rehearse"
     seen: dict = {}
     _spy_close(monkeypatch, seen)
     result = rehearse_reply(
         page,
-        "감사합니다. 좋은 정보였어요.",
+        draft,
         delay_ms=10,
         receipt_dir=receipts,
     )
     assert result["ok"] is True
     assert result["submitted"] is False
+    assert result["readback"]["reply_to_comment_id"] == "c-100"
     assert page.is_closed()
     assert seen["mock"]["submitClicks"] == 0
     files = sorted(receipts.iterdir())
@@ -183,14 +202,25 @@ def test_post_success_verify_receipt_and_second_post_refuses(page, tmp_path, cfg
             page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=1000
         )
         assert record["status"] == "posted"
+        assert record["posted_comment_id"] == "posted-1"
         mock = page.evaluate("window.__mock")
         assert mock["submitClicks"] == 1
+        assert mock["postedTargets"] == ["c-100"]
         attempt = state.latest_comment_attempt("rep-success")
         assert attempt["status"] == "posted"
+        assert attempt["posted_comment_id"] == "posted-1"
+        assert attempt["post_url"] == post_url
+        assert attempt["comment_id"] == "c-100"
         observed = comment_readback(page)
         assert "감사합니다. 좋은 정보였어요." in observed["posted_texts"]
 
-        outcome = verify_reply(page, post_url, draft, receipts_dir=receipts)
+        outcome = verify_reply(
+            page,
+            post_url,
+            draft,
+            posted_comment_id=attempt["posted_comment_id"],
+            receipts_dir=receipts,
+        )
         assert outcome.status == "verified"
         assert outcome.receipt_path and Path(outcome.receipt_path).is_file()
         assert any(path.suffix == ".png" for path in receipts.iterdir())
@@ -199,6 +229,90 @@ def test_post_success_verify_receipt_and_second_post_refuses(page, tmp_path, cfg
             post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
         assert exc.value.reason == "comment_already_posted"
         assert page.evaluate("window.__mock")["submitClicks"] == 1
+
+
+def test_missing_reply_target_refuses_before_typing(page, tmp_path, cfg_factory):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-missing", comment_id="c-999")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        attempts = state.comment_attempts("rep-missing")
+    assert exc.value.reason == "comment_target_not_found"
+    mock = page.evaluate("window.__mock")
+    assert mock["submitClicks"] == 0
+    assert mock["insertTextCalls"] == 0
+    assert attempts and attempts[-1]["status"] == "failed"
+
+
+def test_compose_for_wrong_target_caught_by_readback(
+    page, tmp_path, monkeypatch, cfg_factory
+):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-wrong-target")
+    cfg = _cfg(cfg_factory)
+    seen: dict = {}
+    _spy_close(monkeypatch, seen)
+    original = comments_mod.select_reply_target
+    monkeypatch.setattr(
+        comments_mod,
+        "select_reply_target",
+        lambda tab, comment_id: original(tab, "c-101"),
+    )
+    with State(tmp_path / "state.db") as state:
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        attempts = state.comment_attempts("rep-wrong-target")
+    assert exc.value.reason == "comment_readback_mismatch"
+    assert "reply_target_mismatch" in exc.value.detail
+    assert page.is_closed()
+    assert seen["mock"]["submitClicks"] == 0
+    assert attempts and attempts[-1]["status"] == "failed"
+
+
+def test_existing_comment_match_is_not_treated_as_posted(
+    page, tmp_path, cfg_factory
+):
+    page.goto(_url(no_post="1"))
+    post_url = page.url
+    draft = _draft(
+        post_url,
+        text="좋은 정보 감사합니다!",
+        reply_id="rep-existing",
+        comment_id="c-100",
+    )
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=200
+        )
+        attempt = state.latest_comment_attempt("rep-existing")
+    assert record["status"] == "unknown"
+    assert record["posted_comment_id"] is None
+    assert "comment_post_mismatch" in record["error"]
+    assert attempt["status"] == "unknown"
+    assert attempt["posted_comment_id"] is None
+    mock = page.evaluate("window.__mock")
+    assert mock["submitClicks"] == 1
+    assert mock["posted"] == []
+
+
+def test_verify_with_missing_or_wrong_posted_id(page, tmp_path):
+    page.goto(_url())
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-verify")
+    receipts = tmp_path / "receipts"
+    missing = verify_reply(page, post_url, draft, posted_comment_id=None, receipts_dir=receipts)
+    assert missing.status == "unverified"
+    assert missing.receipt_path and Path(missing.receipt_path).is_file()
+    wrong = verify_reply(
+        page, post_url, draft, posted_comment_id="posted-999", receipts_dir=receipts
+    )
+    assert wrong.status == "mismatch"
+    assert wrong.receipt_path and Path(wrong.receipt_path).is_file()
 
 
 def test_failure_after_submit_marks_unknown_and_no_retry(page, tmp_path, cfg_factory):
@@ -248,7 +362,7 @@ def test_collect_from_mock_page_and_import(page, tmp_path, cfg_factory):
         result = import_comments(state, items, cfg=cfg)
         assert result["imported"] == 2
         assert result["skipped"] == ["c-102"]
-        assert state.get_comment("c-101")["topic_class"] == "praise"
+        assert state.get_comment("c-101", page.url)["topic_class"] == "praise"
 
 
 class _FakeWork:
@@ -281,7 +395,9 @@ def test_run_comment_post_posts_via_attached_mock_page(page, tmp_path, monkeypat
     assert called["attach"] == 1
     assert work.closed is True
     assert record["status"] == "posted"
+    assert record["posted_comment_id"] == "posted-1"
     assert attempt["status"] == "posted"
+    assert attempt["posted_comment_id"] == "posted-1"
     assert page.evaluate("window.__mock")["submitClicks"] == 1
 
 

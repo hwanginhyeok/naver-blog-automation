@@ -25,20 +25,24 @@
       <li class="comment" data-comment-id="c-100">
         <span data-role="comment-author">독자A</span>
         <span data-role="comment-text">질문입니다. 어떻게 하나요?</span>
+        <button type="button" data-role="comment-reply">답글</button>
       </li>
       <li class="comment" data-comment-id="c-101">
         <span data-role="comment-author">독자B</span>
         <span data-role="comment-text">좋은 정보 감사합니다!</span>
+        <button type="button" data-role="comment-reply">답글</button>
       </li>
       <li class="comment" data-comment-id="c-102">
         <span data-role="comment-author">광고봇</span>
         <span data-role="comment-text">무료 상담 https://spam.example.com</span>
+        <button type="button" data-role="comment-reply">답글</button>
       </li>
     </ul>
 
     <ul data-role="comment-posted-list"></ul>
 
-    <div class="comment-form">
+    <div class="comment-form" data-role="comment-form" hidden>
+      <div data-role="comment-reply-target"></div>
       <div data-role="comment-hint" class="se-placeholder">댓글을 입력하세요</div>
       <div data-role="comment-input" class="se-text-paragraph" contenteditable="true"></div>
       <button type="button" data-role="comment-submit" disabled>등록</button>
@@ -56,23 +60,29 @@
       submitCalls: 0,
       submitClicks: 0,
       enterSubmitAttempts: 0,
-      posted: []
+      replyTarget: null,
+      posted: [],
+      postedTargets: []
     };
     window.__mock = mock;
     function syncMock() {
       document.body.dataset.insertTextCalls = String(mock.insertTextCalls);
       document.body.dataset.submitClicks = String(mock.submitClicks);
       document.body.dataset.submitCalls = String(mock.submitCalls);
+      document.body.dataset.replyTarget = mock.replyTarget || "";
     }
     syncMock();
 
+    var form = document.querySelector('[data-role="comment-form"]');
     var box = document.querySelector('[data-role="comment-input"]');
     var hint = document.querySelector('[data-role="comment-hint"]');
+    var targetLabel = document.querySelector('[data-role="comment-reply-target"]');
     var button = document.querySelector('[data-role="comment-submit"]');
     var errorBox = document.querySelector('[data-role="comment-error"]');
     var postedList = document.querySelector('[data-role="comment-posted-list"]');
     var loginFeedback = document.querySelector('[data-role="comment-login-required"]');
     var loggedOut = params.get("login_required") === "1" || params.get("logged_out") === "1";
+    var boundTarget = null;
 
     function boxText() {
       return String(box.innerText || "").replace(/\u200b/g, "").trim();
@@ -82,11 +92,28 @@
       var hasText = boxText().length > 0;
       hint.hidden = hasText;
       if (!loggedOut) {
-        button.disabled = !hasText;
+        button.disabled = !(hasText && !!boundTarget);
       } else {
         button.disabled = false;
       }
     }
+
+    Array.prototype.forEach.call(
+      document.querySelectorAll('[data-role="comment-reply"]'),
+      function (replyButton) {
+        replyButton.addEventListener("click", function () {
+          var comment = replyButton.closest("[data-comment-id]");
+          if (!comment) { return; }
+          boundTarget = comment.dataset.commentId;
+          mock.replyTarget = boundTarget;
+          syncMock();
+          form.dataset.replyTo = boundTarget;
+          form.hidden = false;
+          targetLabel.textContent = "답글 대상: " + boundTarget;
+          syncState();
+        });
+      }
+    );
 
     function focusEnd(el) {
       el.focus();
@@ -148,6 +175,12 @@
       syncMock();
       var text = boxText();
       if (!text) { return; }
+      if (!boundTarget) {
+        errorBox.hidden = false;
+        errorBox.dataset.commentError = "reply_target_not_bound";
+        errorBox.textContent = "답글 대상 댓글을 먼저 선택하세요";
+        return;
+      }
       if (loggedOut) {
         loginFeedback.hidden = false;
         errorBox.hidden = false;
@@ -161,10 +194,17 @@
         errorBox.textContent = "simulated failure after submit";
         return;
       }
+      if (params.get("no_post") === "1") {
+        box.textContent = "";
+        syncState();
+        focusEnd(box);
+        return;
+      }
       var item = document.createElement("li");
       item.className = "comment";
       item.dataset.commentId = "posted-" + (mock.posted.length + 1);
       item.dataset.role = "comment-posted";
+      item.dataset.replyTo = boundTarget;
       var author = document.createElement("span");
       author.dataset.role = "comment-author";
       author.textContent = "나";
@@ -175,7 +215,9 @@
       item.appendChild(span);
       postedList.appendChild(item);
       mock.posted.push(text);
+      mock.postedTargets.push(boundTarget);
       document.body.dataset.posted = JSON.stringify(mock.posted);
+      document.body.dataset.postedTargets = JSON.stringify(mock.postedTargets);
       box.textContent = "";
       syncState();
       focusEnd(box);
@@ -192,7 +234,7 @@
       if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         mock.enterSubmitAttempts += 1;
-        if (boxText().length > 0) {
+        if (boxText().length > 0 && boundTarget) {
           submitComment();
         }
       }

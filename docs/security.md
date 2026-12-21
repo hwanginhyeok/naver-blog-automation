@@ -45,12 +45,14 @@
 ## 6. v0.2 추가: 페르소나·댓글 자동화 위험과 기본값
 
 - 댓글 자동화는 글 발행보다 계정 제재 위험이 큽니다. 네이버는 비공식 자동화, 반복적·홍보성 댓글, 자동 팔로우/언팔로우를 제한할 수 있으며 정책은 예고 없이 바뀝니다. 이 키트는 댓글 자동 탐색, 자동 팔로우, 대량 댓글 작성 기능을 두지 않습니다.
-- 보수적 기본 상한: KST 날짜 기준 게시 성공 하루 10건(`comments.max_per_day`), 게시 간 최소 300초 5분(`comments.min_interval_seconds`), 대기 답글 50건(`comments.max_pending`). 상한을 낮추는 방향으로만 조정하고, 대량 댓글에 사용하지 마세요.
+- 보수적 기본 상한: KST 날짜 기준 `posted`와 `unknown` 시도를 합쳐 하루 10건(`comments.max_per_day`), 마지막 `posted`/`unknown` 시도(`finished_at`, 없으면 `started_at`) 후 최소 300초 5분(`comments.min_interval_seconds`), 대기 답글 50건(`comments.max_pending`). 결과가 불확실한 `unknown` 제출도 예산을 씁니다. 상한을 낮추는 방향으로만 조정하고, 대량 댓글에 사용하지 마세요.
 - 기본 존댓말 가드(`comments.require_polite: true`)는 해요체/존댓말로 끝나지 않는 답글을 최대 3회 교정 후 거부합니다(`comment_polite_guard`). 스팸 댓글과 내 블로그(`blog_id`) 작성 댓글은 가져올 때 `skipped`로 두고 초안을 만들지 않습니다.
 - 답글 초안은 마크업(HTML, 마크다운, 편집기 토큰, 체크리스트/목록 기호)을 제거하고 링크·URL을 금지합니다(`comment_link_forbidden`). 페르소나 신원 용어·금지 표현이 글/댓글에 나타나면 `persona_identity_leak`로 거부합니다.
-- 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
+- 댓글 신원은 `(post_url, comment_id)`입니다. 같은 `comment_id`가 다른 글 URL에 있으면 별개 댓글로 취급하고 답글·시도·되읽기·승인도 두 값을 함께 묶어 다른 글의 댓글과 섞이지 않게 합니다.
+- 게시·리허설은 입력 전에 대상 댓글을 선택·확인하며 대상이 없으면 타자를 치기 전에 `comment_target_not_found`로 거부합니다. 되읽기의 대상 댓글 id가 초안과 다르면 `comment_readback_mismatch`로 등록하지 않고 닫습니다. 등록 클릭 전 기존 댓글을 스냅샷하고, 클릭 후 새로 생긴 댓글 항목이 정확히 일치할 때만 성공으로 보고 새 댓글 id를 `posted_comment_id`로 저장합니다(기존 댓글 부분 문자열·같은 본문은 성공 아님).
+- 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. once-only 가드는 답글 id가 아니라 대상 댓글 `(post_url, comment_id)`에 묶여 새 초안·새 `reply_id`로도 우회할 수 없으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않습니다. `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
 - 수집한 댓글(작성자, 본문, 게시글 URL), 페르소나 표본과 프로필, 답글 영수증은 `NAVER_BLOG_HOME` 아래 로컬에만 저장됩니다. 개인정보가 포함될 수 있으므로 `state.db`, `persona/`, `receipts/`를 공개 저장소·외부로 내보내지 마세요. 알림 웹훅에는 댓글 본문을 보내지 않습니다.
-- **검증 상태(v0.2):** 페르소나와 댓글 기능은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 주입한 가짜 LLM 전송으로만 검증되었으며 실제 네이버 댓글 DOM·등록·검증은 미검증입니다. `browser.py SELECTORS`의 댓글 선택자는 best-effort입니다. 실제 게시 전에 반드시 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요.
+- **검증 상태(v0.2):** 페르소나와 댓글 기능은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 주입한 가짜 LLM 전송으로만 검증되었으며 실제 네이버 댓글 DOM·대상 댓글 선택·새 댓글 감지·등록·검증은 미검증입니다. `browser.py SELECTORS`의 댓글 선택자는 best-effort입니다. 실제 게시 전에 반드시 자기 블로그에서 `comments post <reply_id> --rehearse`로 대상 선택과 새 댓글 감지 동작을 먼저 확인하세요.
 
 ## 7. v0.2 추가: 노출·성장·교류 계획
 
