@@ -28,7 +28,7 @@
 - 발행 레이어는 상단 `tpb.publish`로 열고 `#tag-input`이 보일 때만 진행하며, 열리지 않으면 커밋 전에 `publish_layer_not_open`으로 거부합니다. 실제 편집기 기본 공개범위가 공개일 수 있으므로 `label[for="open_private"]`를 눌러 `#open_private` 체크를 확인한 뒤에만 비공개로 커밋합니다.
 - 발행 버튼(`tpb*i.publish`)을 한 번 누른 뒤의 예외·시간 초과는 `unknown`으로 기록하며 **자동 재시도하지 않습니다**. 파이프라인 단계는 멱등하지만 발행은 글당 한 번만 허용됩니다: 같은 글에 `started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부(`publish_in_progress`, `publish_outcome_unknown`, `already_published`)하고, `publish.lock` 단일 인스턴스 잠금으로 동시 발행을 막습니다(`publish_lock_busy`).
 - 발행·리허설은 `--rehearse`를 먼저 실행해 실제 편집기에서 전체 조판과 되읽기를 확인한 뒤 진행하는 것을 권장합니다.
-- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)와 모의 PostView iframe fixture(`tests/fixtures/mock_post.html`)에 대해서만 자동 검증되었고 실제 네이버 블로그 라이브 CLI 실행은 미검증입니다(PM이 머지 후 기록 예정). SPA 대기, `--allow-restore-cancel`, PostView 콘텐츠 프레임/`비공개` 마커 파서는 2026-12 실측 관찰을 반영했지만, 실제 발행 전 자기 블로그에서 `publish --rehearse`와 `verify`로 먼저 확인해야 합니다.
+- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)와 모의 PostView iframe fixture(`tests/fixtures/mock_post.html`)로 자동 검증했고, 2026-12-21 운영자 소유 블로그의 비공개 테스트 글 1건(텍스트 1블록)에서 CLI rehearsal·private publish·verify를 1회 확인 후 삭제했습니다(공개 발행·다른 블록·댓글·노출/성장 라이브는 미검증). SPA 대기, `--allow-restore-cancel`, PostView 콘텐츠 프레임/`비공개` 마커 파서는 2026-12 실측 관찰을 반영했지만, 실제 발행 전 자기 블로그에서 `publish --rehearse`와 `verify`로 먼저 확인해야 합니다.
 
 ## 4. 데이터 처리
 

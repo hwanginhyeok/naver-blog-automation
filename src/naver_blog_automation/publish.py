@@ -386,7 +386,7 @@ def login_state(page: Any) -> str:
     if re.search(r"(^|[/?&=])login([/?#&=]|$)", lowered):
         return "needs_login"
     try:
-        if page.locator(SELECTORS["login_form"]).count() > 0:
+        if _visible_first(page, SELECTORS["login_form"]) is not None:
             return "needs_login"
     except Exception:
         pass
