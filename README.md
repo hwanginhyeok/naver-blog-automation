@@ -17,9 +17,50 @@ A local-first, single-operator kit for a Naver Blog: collect official/press sour
 
 ## 검증 상태 / Verification status (v0.1–v0.2)
 
-`browser.py`의 `SELECTORS`는 2026-12 SmartEditor ONE 실측 DOM 앵커(`.se-content`, `.se-documentTitle .se-title-text`, `[data-click-area="tpb.publish"]`/`tpb*i.publish`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm` 등)로 갱신했습니다. `publish`/`publish --rehearse`는 편집기 SPA가 준비될 때까지(`.se-documentTitle`/`.se-title-text` 표시, 타이틀 뒤 늦게 뜨는 팝업 재확인) 최대 20초 기다리며 시간 초과는 `editor_not_ready`로 멈춥니다. 편집 중인 글이 있다는 복원 팝업(`.se-popup-alert-confirm`의 "작성 중인 글"/"이어서 작성" 문구)이 보이면 아무것도 누르거나 입력하기 전에 `restore_prompt_present`로 거부하며, 취소(초안 폐기)를 자동으로 누르지 않습니다. 운영자가 전용 Chrome에서 직접 해소하세요. `--allow-restore-cancel`은 이 팝업의 취소를 명시적으로 눌러 남은 자동저장 초안을 폐기하는 옵트인이며 자기 초안에만 사용하세요. `verify`는 PostView 콘텐츠 프레임(`.se-main-container`/`.se-title-text`)을 찾아 본문을 읽고, `.se-main-container` 밖의 짧은 `비공개` 마커로 비공개를 판별합니다(마커 없으면 비공개로 추정하지 않아 불일치). 리허설은 발행 레이어를 열지 않지만 실제 블로그에서는 자동저장 초안이 남을 수 있으니 작성 중인 초안이 있는 계정에서는 `--rehearse`를 반복하지 마세요. SPA 대기·프레임 파서는 로컬 모의 fixture(`tests/fixtures/mock_editor.html`, `tests/fixtures/mock_post.html`)로 자동 검증했습니다. 2026-12-21 운영자 소유 블로그에서 CLI `publish --rehearse --allow-restore-cancel` → `publish`(비공개) → `verify`(verified)를 1회 실행하고 테스트 글을 삭제했습니다(제목·본문 텍스트 1블록 기준). 공개 발행, 이미지·표·인용 등 다른 블록, 댓글, 노출·성장의 라이브 경로는 여전히 미검증이므로 실제 발행 전에 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요.
+`browser.py`의 `SELECTORS`는 2026-12 SmartEditor ONE 실측 DOM 앵커(`.se-content`, `.se-documentTitle .se-title-text`, `[data-click-area="tpb.publish"]`/`tpb*i.publish`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm` 등)로 갱신했습니다. `publish`/`publish --rehearse`는 편집기 SPA가 준비될 때까지(`.se-documentTitle`/`.se-title-text` 표시, 타이틀 뒤 늦게 뜨는 팝업 재확인) 최대 20초 기다리며 시간 초과는 `editor_not_ready`로 멈춥니다. 편집 중인 글이 있다는 복원 팝업(`.se-popup-alert-confirm`의 "작성 중인 글"/"이어서 작성" 문구)이 보이면 아무것도 누르거나 입력하기 전에 `restore_prompt_present`로 거부하며, 취소(초안 폐기)를 자동으로 누르지 않습니다. 운영자가 전용 Chrome에서 직접 해소하세요. `--allow-restore-cancel`은 이 팝업의 취소를 명시적으로 눌러 남은 자동저장 초안을 폐기하는 옵트인이며 자기 초안에만 사용하세요. `verify`는 PostView 콘텐츠 프레임(`.se-main-container`/`.se-title-text`)을 찾아 본문을 읽고, `.se-main-container` 밖의 짧은 `비공개` 마커로 비공개를 판별합니다(마커 없으면 비공개로 추정하지 않아 불일치). 리허설은 발행 레이어를 열지 않지만 실제 블로그에서는 자동저장 초안이 남을 수 있으니 작성 중인 초안이 있는 계정에서는 `--rehearse`를 반복하지 마세요. SPA 대기·프레임 파서는 로컬 모의 fixture(`tests/fixtures/mock_editor.html`, `tests/fixtures/mock_post.html`)로 자동 검증했습니다. 2026-12-21 운영자 소유 블로그에서 CLI `publish --rehearse --allow-restore-cancel` → `publish`(비공개) → `verify`(verified)를 1회 실행하고 테스트 글을 삭제했습니다(제목·본문 텍스트 1블록 기준). 공개 발행, 이미지·표·인용 등 다른 블록, 댓글, 노출·성장의 라이브 경로는 여전히 미검증이므로 실제 발행 전에 자기 블로그에서 `publish <post_id> --rehearse`로 먼저 확인하세요. v0.3은 오프라인 `selfcheck`와 읽기 전용 `login-check`를 더합니다. 이후 라이브 데모 근거는 따로 기록하며, 이 문단의 2026-12-21 사실은 그대로 둡니다.
 
-**English:** `browser.py SELECTORS` now uses the real Dec-2026 SmartEditor ONE DOM anchors (`.se-content`, `.se-documentTitle .se-title-text`, top-bar `[data-click-area="tpb.publish"]`, in-layer `[data-click-area="tpb*i.publish"]`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm`). `publish` and `publish --rehearse` wait for the editor SPA (`.se-documentTitle`/`.se-title-text` visible, re-checking a restore popup that appears after the title) up to 20 s and fail with `editor_not_ready` on timeout. When the restore prompt is visible (`.se-popup-alert-confirm` with "작성 중인 글"/"이어서 작성" text) the kit refuses `restore_prompt_present` before any click or typing and never cancels/discards the draft automatically; resolve it manually in the dedicated Chrome profile. `--allow-restore-cancel` explicitly clicks cancel in that popup and discards the leftover auto-save draft — an opt-in for your own draft only. `verify` reads the PostView content frame (`.se-main-container`/`.se-title-text`) and detects private visibility from a short exact `비공개` marker outside `.se-main-container` (missing marker never infers private, so it mismatches). Rehearsing does not open the publish layer or click save, but a real blog may still keep an autosave draft, so do not rehearse repeatedly on an account with an active unsaved draft. The SPA wait and frame parser are also covered by mocks (`tests/fixtures/mock_editor.html`, `tests/fixtures/mock_post.html`). On 2026-12-21 the CLI `publish --rehearse --allow-restore-cancel` -> `publish` (private) -> `verify` (verified) ran once on an operator-owned blog (title + one text block) and the test post was deleted; public publishing, other block types, comments and exposure/growth live paths remain unverified, so run `publish --rehearse` on your own blog before any real publish.
+**English:** `browser.py SELECTORS` now uses the real Dec-2026 SmartEditor ONE DOM anchors (`.se-content`, `.se-documentTitle .se-title-text`, top-bar `[data-click-area="tpb.publish"]`, in-layer `[data-click-area="tpb*i.publish"]`, `#tag-input`, `#radio_time1`, `#open_private`/`#open_public`, `.se-popup-alert-confirm`). `publish` and `publish --rehearse` wait for the editor SPA (`.se-documentTitle`/`.se-title-text` visible, re-checking a restore popup that appears after the title) up to 20 s and fail with `editor_not_ready` on timeout. When the restore prompt is visible (`.se-popup-alert-confirm` with "작성 중인 글"/"이어서 작성" text) the kit refuses `restore_prompt_present` before any click or typing and never cancels/discards the draft automatically; resolve it manually in the dedicated Chrome profile. `--allow-restore-cancel` explicitly clicks cancel in that popup and discards the leftover auto-save draft — an opt-in for your own draft only. `verify` reads the PostView content frame (`.se-main-container`/`.se-title-text`) and detects private visibility from a short exact `비공개` marker outside `.se-main-container` (missing marker never infers private, so it mismatches). Rehearsing does not open the publish layer or click save, but a real blog may still keep an autosave draft, so do not rehearse repeatedly on an account with an active unsaved draft. The SPA wait and frame parser are also covered by mocks (`tests/fixtures/mock_editor.html`, `tests/fixtures/mock_post.html`). On 2026-12-21 the CLI `publish --rehearse --allow-restore-cancel` -> `publish` (private) -> `verify` (verified) ran once on an operator-owned blog (title + one text block) and the test post was deleted; public publishing, other block types, comments and exposure/growth live paths remain unverified, so run `publish --rehearse` on your own blog before any real publish. v0.3 adds offline `selfcheck` and read-only `login-check`. Further live-demo evidence is recorded separately; the 2026-12-21 facts above stay as written.
+
+## v0.3 도구 / Tools
+
+에이전트로 개발·기여를 시작하려면 [AGENTS.md](AGENTS.md)를 엽니다. 블록별 명령·상태·검증은 [docs/blocks.md](docs/blocks.md), 블로그 리뷰 글과 Place 방문리뷰의 차이는 [docs/naver-review-research.md](docs/naver-review-research.md)입니다.
+
+### `selfcheck`
+
+```bash
+uv run naver-blog selfcheck
+uv run naver-blog selfcheck --json
+uv run naver-blog selfcheck --live
+uv run naver-blog selfcheck --live --json
+```
+
+- 기본값은 오프라인입니다. 네트워크, CDP, LLM 없이 임시 상태에서 블록 기능을 검사합니다. 설정 파일이나 API 키가 없는 새 클론에서도 동작합니다. `skip`은 실패가 아닙니다. 종료 코드 0은 전체 `ok`가 참일 때만입니다.
+- `--live`는 설정·상태 디렉터리, loopback CDP 도달, 대상 블로그 일치, 로그인 세션만 읽습니다. 클릭, 입력, 발행, 상태 쓰기, 로그인을 하지 않습니다. 라이브 항목이 실패하면 명령도 실패합니다.
+- `--json`은 객체 하나를 출력합니다. `{"version", "live", "ok", "checks": [{"block", "name", "status", "detail"}]}`. `status`는 `ok`, `fail`, `skip`, `info`입니다. Place 방문리뷰(`review_place`)는 `info`입니다.
+- 사람용 출력은 기호와 요약입니다.
+
+### `login-check`
+
+```bash
+uv run naver-blog login-check
+uv run naver-blog login-check --json
+```
+
+loopback CDP가 필요합니다. 대상 블로그 일치와 로그인 상태만 읽습니다. 사람용 한 줄은 `logged_in <blog_id>`, `needs_login <blog_id>`, `error: <reason>`입니다. JSON은 `{"ok", "state", "blog_id", "detail"}`이고 `state`는 `logged_in`, `needs_login`, `error`입니다. 종료 코드 0은 로그인되어 있고 대상 블로그가 일치할 때만입니다. 로그인 폼을 채우거나 자격 증명을 저장하지 않습니다.
+
+**English.** `selfcheck` is the agent-facing block check. Offline is the default (hermetic temp state, no network, no CDP, no LLM, no config or key required). `--live` adds read-only probes and never clicks, types, publishes, writes state, or logs in. `--json` prints one object. `login-check` reads the CDP session only and exits 0 only when `logged_in` and the target blog matches. Place review registration stays research-only (`info` on selfcheck).
+
+### 능력 요약 / Capability summary
+
+| 묶음 | 블록 | 자동화 | 검증 |
+|---|---|---|---|
+| 수집부터 발행 | `collectors` `topics` `content` `verify` `media` `compose` `gate` `publish` `outcome` | 초안까지는 로컬 자동. 발행은 digest 승인 뒤 한 번, 기본 비공개 | 2026-12-21 비공개 제목+텍스트 1블록 발행·검증 1회. 나머지 블록 종류·공개 발행은 미검증 |
+| 페르소나·댓글 | `persona` `comments` | 추출·초안은 로컬. 댓글 게시는 승인된 digest와 상한 뒤 한 번 | 모의 페이지만. 라이브 댓글 DOM 없음 |
+| 노출·성장·교류 | `exposure` `growth` `engagement` | 검색은 읽기 전용. 성장은 가져온 파일. 교류는 계획만 | fixture·모의 HTTP. 라이브 검색 페이지 없음 |
+| 공통 | `cli` `state` `schedule` `notify` `ops` | 로컬 명령·상태·알림. `doctor`/`login-check`는 읽기 전용 | 오프라인 테스트. 라이브 세션 점검은 운영자 실행 |
+| Place 방문리뷰 | `review_place` | 연구만. 등록 명령 없음 | 라이브 결과 없음. `selfcheck`는 `info` |
+
+행 단위 표는 [docs/blocks.md](docs/blocks.md)에 있습니다.
 
 ## 빠른 시작
 
@@ -28,6 +69,7 @@ uv sync
 cp .env.example .env          # 값을 채우고 셸에 export (커밋 금지)
 uv run naver-blog init
 uv run naver-blog doctor
+uv run naver-blog selfcheck
 uv run naver-blog collect --dry-run
 uv run naver-blog rank
 uv run naver-blog draft --date 2026-01-05
@@ -86,6 +128,8 @@ publish.lock            # 발행 단일 인스턴스 잠금
 ```
 naver-blog init
 naver-blog doctor
+naver-blog selfcheck [--live] [--json]
+naver-blog login-check [--json]
 naver-blog sources list
 naver-blog collect [--dry-run] [--since ISO]
 naver-blog rank [--date YYYY-MM-DD] [--date ...] [--dry-run]
