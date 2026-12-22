@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+from urllib.parse import quote as url_quote
 
 from bs4 import BeautifulSoup
 
@@ -398,7 +399,11 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
         visibility = default_visibility
 
     category = ""
-    category_node = root.select_one("[data-category]") if hasattr(root, "select_one") else None
+    category_node = None
+    if hasattr(root, "has_attr") and root.has_attr("data-category"):
+        category_node = root
+    elif hasattr(root, "select_one"):
+        category_node = root.select_one("[data-category]")
     if category_node is not None and category_node.get("data-category"):
         category = str(category_node.get("data-category"))
 
@@ -432,15 +437,8 @@ def _parse_fetch_result(result: Any) -> str:
     return str(result)
 
 
-def _fetch_public(url: str, http: Any) -> tuple[str | None, str | None]:
-    client = http
-    owned_client = False
+def _fetch_one(client: Any, url: str) -> tuple[str | None, str | None]:
     try:
-        if client is None:
-            import httpx
-
-            client = httpx.Client(timeout=20.0, follow_redirects=True)
-            owned_client = True
         if callable(client) and not hasattr(client, "get"):
             response = client(url)
         else:
@@ -454,12 +452,66 @@ def _fetch_public(url: str, http: Any) -> tuple[str | None, str | None]:
         return _parse_fetch_result(response), None
     except Exception as exc:
         return None, f"{type(exc).__name__}:{exc}"
+
+
+def _mobile_post_url(url: str) -> str | None:
+    identity = _post_identity(url)
+    if not identity:
+        return None
+    blog_id, log_no = identity
+    blog_id = blog_id.strip()
+    log_no = log_no.strip()
+    if not blog_id or not log_no:
+        return None
+    return f"https://m.blog.naver.com/{url_quote(blog_id, safe='')}/{url_quote(log_no, safe='')}"
+
+
+def _html_has_post_content(html: str) -> bool:
+    if not html:
+        return False
+    return any(_html_has_class(html, name) for name in CONTENT_FRAME_CLASSES)
+
+
+def _fetch_public_pages(url: str, http: Any) -> tuple[list[str], str | None]:
+    client = http
+    owned_client = False
+    try:
+        if client is None:
+            import httpx
+
+            client = httpx.Client(timeout=20.0, follow_redirects=True)
+            owned_client = True
+        pages: list[str] = []
+        first_html, first_error = _fetch_one(client, url)
+        if first_html is not None:
+            pages.append(first_html)
+            if _html_has_post_content(first_html):
+                return pages, None
+        mobile_url = _mobile_post_url(url)
+        if not mobile_url or mobile_url == str(url).strip():
+            if pages:
+                return pages, None
+            return [], first_error
+        mobile_html, mobile_error = _fetch_one(client, mobile_url)
+        if mobile_html is not None:
+            pages.append(mobile_html)
+            return pages, None
+        if pages:
+            return [], mobile_error or first_error or "fetch_failed"
+        return [], first_error or mobile_error or "fetch_failed"
     finally:
         if owned_client and client is not None:
             try:
                 client.close()
             except Exception:
                 pass
+
+
+def _fetch_public(url: str, http: Any) -> tuple[str | None, str | None]:
+    pages, error = _fetch_public_pages(url, http)
+    if not pages:
+        return None, error
+    return pages[-1], None
 
 
 def _frame_content(frame: Any) -> str:
@@ -505,17 +557,42 @@ def _find_content_frame(
 
 def _post_identity(url: str) -> tuple[str, str] | None:
     parts = urlsplit(str(url).strip())
-    query = parse_qs(parts.query)
-    log_no = (query.get("logNo") or [""])[0]
-    blog_id = (query.get("blogId") or [""])[0]
+    query = {key.lower(): values for key, values in parse_qs(parts.query).items() if values}
+    log_no = ""
+    for key in ("logno", "log_no"):
+        if query.get(key):
+            log_no = query[key][0]
+            break
+    blog_id = ""
+    for key in ("blogid", "blog_id"):
+        if query.get(key):
+            blog_id = query[key][0]
+            break
     segments = [segment for segment in parts.path.split("/") if segment]
     if not log_no and segments and segments[-1].isdigit():
         log_no = segments[-1]
-        if not blog_id and len(segments) >= 2:
-            blog_id = segments[-2]
+    if not blog_id and segments and segments[-1].isdigit() and len(segments) >= 2:
+        blog_id = segments[-2]
     if not log_no:
         return None
-    return blog_id, log_no
+    return blog_id.strip(), log_no.strip()
+
+
+def _merge_page_tags(pages: list[str], raw: dict) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    last_index = len(pages) - 1
+    for index, page_html in enumerate(pages):
+        if index == last_index:
+            page_tags = list(raw.get("tags") or [])
+        else:
+            page_tags = _extract_tags(BeautifulSoup(page_html or "", "html.parser"))
+        for tag in page_tags:
+            value = normalize_tag(tag)
+            if value and value not in seen:
+                seen.add(value)
+                merged.append(value)
+    return merged
 
 
 def _already_open(target: Any, url: str) -> bool:
@@ -681,8 +758,8 @@ def verify_outcome(
         if not target_url:
             unverified_reason = "no_target_url"
         else:
-            html, error = _fetch_public(str(target_url), http)
-            if html is None:
+            pages, error = _fetch_public_pages(str(target_url), http)
+            if not pages:
                 reason = error or "fetch_failed"
                 if reason.startswith("http_status_"):
                     observed = _normalize_observed({}, default_visibility="public")
@@ -691,7 +768,8 @@ def verify_outcome(
                 else:
                     unverified_reason = reason
             else:
-                raw = parse_post_html(html, default_visibility="public")
+                raw = parse_post_html(pages[-1], default_visibility="public")
+                raw["tags"] = _merge_page_tags(pages, raw)
                 observed = _normalize_observed(raw, default_visibility="public")
                 mismatches = compare_readback(expected, observed)
                 observed["mismatches"] = mismatches

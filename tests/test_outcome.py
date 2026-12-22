@@ -38,6 +38,7 @@ def _attempt(visibility="public"):
 
 HTML = """<!doctype html><html><head><title>ignored</title></head>
 <body data-visibility="public">
+<div class="se-main-container">
 <h1>제목</h1>
 <p>문단 하나</p>
 <h2>소제목</h2>
@@ -46,6 +47,7 @@ HTML = """<!doctype html><html><head><title>ignored</title></head>
 <table><tr><td>a</td><td>1</td></tr></table>
 <a rel="tag">#태그1</a><a rel="tag">#태그2</a>
 <span data-category="정책"></span>
+</div>
 </body></html>"""
 
 
@@ -716,3 +718,202 @@ def test_read_via_driver_skips_goto_when_same_post_is_open():
     assert page.calls == [
         ("https://blog.naver.com/demo-blog/1", {"wait_until": "domcontentloaded"})
     ]
+
+
+DESKTOP_SHELL = (
+    '<!doctype html><html><head><meta charset="utf-8"></head>'
+    '<frameset rows="100%"><frame src="about:blank"></frameset></html>'
+)
+
+
+def _fixture_text(name):
+    return (Path(__file__).parent / "fixtures" / name).read_text(encoding="utf-8")
+
+
+def _mobile_post():
+    post = _post()
+    post["blocks"] = post["blocks"] + [{"type": "divider"}]
+    return post
+
+
+class _RoutedHttp:
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = []
+
+    def get(self, url, *args, **kwargs):
+        self.calls.append(url)
+        result = self.routes[url]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_public_outcome_falls_back_to_mobile_when_desktop_is_shell(tmp_path):
+    fixture = _fixture_text("postview_mobile.html")
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response(DESKTOP_SHELL),
+            "https://m.blog.naver.com/demo-blog/1": _Response(fixture),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "verified"
+    assert outcome.observed["mismatches"] == []
+    assert http.calls == [
+        "https://blog.naver.com/demo-blog/1",
+        "https://m.blog.naver.com/demo-blog/1",
+    ]
+    assert outcome.observed["visibility"] == "public"
+    assert outcome.observed["tags"] == ["태그1", "태그2"]
+
+
+def test_mobile_post_url_handles_naver_post_forms():
+    from naver_blog_automation.outcome import _mobile_post_url
+
+    expected = "https://m.blog.naver.com/demo-blog/123"
+    urls = [
+        "https://blog.naver.com/demo-blog/123",
+        "https://blog.naver.com/demo-blog/123/",
+        "https://m.blog.naver.com/demo-blog/123",
+        "https://blog.naver.com/PostView.naver?blogId=demo-blog&logNo=123",
+        "https://blog.naver.com/PostView.naver?blogId=demo-blog&logNo=123&Redirect=View",
+        "https://blog.naver.com/PostView.naver?Redirect=View&categoryNo=5&logNo=123&blogId=demo-blog",
+        "https://blog.naver.com/demo-blog/123?Redirect=View&foo=bar",
+        "https://m.blog.naver.com/PostView.naver?blogId=demo-blog&logNo=123&Redirect=View",
+    ]
+    for url in urls:
+        assert _mobile_post_url(url) == expected
+    assert _mobile_post_url("https://blog.naver.com/demo-blog") is None
+    assert _mobile_post_url("https://blog.naver.com/not-a-post") is None
+
+
+def test_parse_mobile_postview_fixture_all_blocks():
+    parsed = parse_post_html(_fixture_text("postview_mobile.html"), default_visibility="public")
+    assert parsed["title"] == "제목"
+    assert parsed["sequence"] == [
+        "text",
+        "heading",
+        "quotation",
+        "image",
+        "table",
+        "divider",
+    ]
+    assert parsed["paragraphs"] == ["문단 하나"]
+    assert parsed["headings"] == ["소제목"]
+    assert parsed["quotations"] == [{"style": "line", "text": "인용", "source": "출처"}]
+    assert parsed["images"] == ["cover.png"]
+    assert parsed["tables"] == [[["a", "1"]]]
+    assert parsed["tags"] == ["태그1", "태그2"]
+    assert parsed["visibility"] == "public"
+    assert parsed["category"] == "정책"
+
+
+def test_public_outcome_mobile_private_marker_is_mismatch(tmp_path):
+    marked = _fixture_text("postview_mobile.html").replace(
+        "<body>",
+        '<body><div class="post-meta"><span class="badge">비공개</span></div>',
+    )
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response(DESKTOP_SHELL),
+            "https://m.blog.naver.com/demo-blog/1": _Response(marked),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "mismatch"
+    assert "visibility_mismatch" in outcome.observed["mismatches"]
+    assert outcome.observed["visibility"] == "private"
+
+
+def test_public_outcome_both_fetches_fail_reports_named_error(tmp_path):
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response(DESKTOP_SHELL),
+            "https://m.blog.naver.com/demo-blog/1": _Response("missing", 404),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "mismatch"
+    assert outcome.observed["mismatches"] == ["fetch_failed:http_status_404"]
+    assert http.calls == [
+        "https://blog.naver.com/demo-blog/1",
+        "https://m.blog.naver.com/demo-blog/1",
+    ]
+
+
+def test_public_outcome_both_fetches_raise_is_unverified(tmp_path):
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": RuntimeError("network down"),
+            "https://m.blog.naver.com/demo-blog/1": RuntimeError("still down"),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "unverified"
+    assert outcome.observed["reason"].startswith("RuntimeError:network down")
+    assert not (tmp_path / "receipts" / "p1").exists()
+
+
+def test_public_outcome_desktop_http_error_and_mobile_error_is_mismatch(tmp_path):
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response("error", 500),
+            "https://m.blog.naver.com/demo-blog/1": _Response("error", 500),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "mismatch"
+    assert outcome.observed["mismatches"] == ["fetch_failed:http_status_500"]
+
+
+def test_public_outcome_merges_tags_from_desktop_and_mobile(tmp_path):
+    fixture = _fixture_text("postview_mobile.html")
+    tag_block = """    <div class="post_tag">
+      <a class="itemTagfont"
+         href="/PostListByTagName.naver?blogId=demo-blog&amp;tagName=x">#태그1</a>
+      <a class="itemTagfont"
+         href="/PostListByTagName.naver?blogId=demo-blog&amp;tagName=y">#태그2</a>
+    </div>
+"""
+    assert tag_block in fixture
+    tagless_mobile = fixture.replace(tag_block, "")
+    desktop_with_tags = (
+        '<!doctype html><html><body><a rel="tag">#태그1</a><a rel="tag">#태그2</a></body></html>'
+    )
+    http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response(desktop_with_tags),
+            "https://m.blog.naver.com/demo-blog/1": _Response(tagless_mobile),
+        }
+    )
+    outcome = verify_outcome(
+        _mobile_post(), _attempt(), http=http, receipts_dir=tmp_path / "receipts" / "p1"
+    )
+    assert outcome.status == "verified"
+    assert outcome.observed["tags"] == ["태그1", "태그2"]
+
+    missing_http = _RoutedHttp(
+        {
+            "https://blog.naver.com/demo-blog/1": _Response(DESKTOP_SHELL),
+            "https://m.blog.naver.com/demo-blog/1": _Response(tagless_mobile),
+        }
+    )
+    missing = verify_outcome(
+        _mobile_post(),
+        _attempt(),
+        http=missing_http,
+        receipts_dir=tmp_path / "receipts" / "p1-missing",
+    )
+    assert missing.status == "mismatch"
+    assert "tags_mismatch" in missing.observed["mismatches"]
