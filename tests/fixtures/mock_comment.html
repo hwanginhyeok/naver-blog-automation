@@ -39,7 +39,7 @@
             <a class="u_cbox_btn_reply __commentNo-100" href="#">답글</a>
           </div>
           <ul class="u_cbox_list">
-            <li class="u_cbox_comment __comment_150" data-info="commentNo:'150'">
+            <li class="u_cbox_comment __comment_150" data-info="commentNo:'150',parentCommentNo:'100'">
               <div class="u_cbox_comment_box">
                 <a class="u_cbox_name" href="#"><span class="u_cbox_nick">답글러</span></a>
                 <span class="u_cbox_contents">이미 달린 답글입니다.</span>
@@ -247,10 +247,20 @@
         focusEnd(field);
         return;
       }
+      var detached = params.get("detach_parent") === "1";
+      var omitParent = params.get("omit_parent") === "1";
+      var parentId = params.get("wrong_parent") || boundTarget;
       var newId = String(9000 + mock.posted.length + 1);
       var item = document.createElement("li");
       item.className = "u_cbox_comment __comment_" + newId;
-      item.setAttribute("data-info", "commentNo:'" + newId + "'");
+      if (omitParent || detached) {
+        item.setAttribute("data-info", "commentNo:'" + newId + "'");
+      } else {
+        item.setAttribute(
+          "data-info",
+          "commentNo:'" + newId + "',parentCommentNo:'" + parentId + "'"
+        );
+      }
       var box = document.createElement("div");
       box.className = "u_cbox_comment_box";
       var author = document.createElement("a");
@@ -262,7 +272,7 @@
       box.appendChild(author);
       box.appendChild(span);
       item.appendChild(box);
-      var parent = findItem(boundTarget);
+      var parent = detached ? null : findItem(parentId);
       var list = parent ? parent.querySelector(":scope > ul.u_cbox_list") : null;
       if (!list && parent) {
         list = document.createElement("ul");

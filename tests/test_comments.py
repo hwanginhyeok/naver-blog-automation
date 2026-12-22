@@ -850,6 +850,11 @@ def test_comment_id_from_class_then_data_info():
     assert comments_mod._comment_id_from_node(from_info) == "42"
     longer = _AttrNode({"class": "u_cbox_comment __comment_1001"})
     assert comments_mod._comment_id_from_node(longer) == "1001"
+    both = _AttrNode(
+        {"class": "", "data-info": "parentCommentNo:'100',commentNo:'9001'"}
+    )
+    assert comments_mod._comment_id_from_node(both) == "9001"
+    assert comments_mod._parent_comment_id(both, "9001") == "100"
 
 
 def test_post_scope_uses_nested_postview_frame():
@@ -974,3 +979,306 @@ def test_element_click_is_one_js_click():
     assert node.pointer_clicks == 0
     assert node.fills == 0
     assert node.evals == ["e=>e.click()"]
+
+
+class _TextNode:
+    def __init__(self, text: str):
+        self._text = text
+
+    def inner_text(self):
+        return self._text
+
+
+class _OneLocator:
+    def __init__(self, node):
+        self._node = node
+
+    def count(self):
+        return 0 if self._node is None else 1
+
+    @property
+    def first(self):
+        return self._node
+
+
+class _CommentNode:
+    def __init__(self, attrs: dict, *, author: str, text: str, ancestor: str = ""):
+        self.attrs = attrs
+        self.author = author
+        self.text = text
+        self.ancestor = ancestor
+
+    def get_attribute(self, name):
+        return self.attrs.get(name)
+
+    def evaluate(self, script):
+        return self.ancestor
+
+    def locator(self, selector):
+        if "u_cbox_comment_box" in selector:
+            return _OneLocator(self)
+        if "u_cbox_contents" in selector:
+            return _OneLocator(_TextNode(self.text))
+        if "u_cbox_name" in selector:
+            return _OneLocator(_TextNode(self.author))
+        return _OneLocator(None)
+
+
+class _NodeList:
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+    def count(self):
+        return len(self.nodes)
+
+    def nth(self, index):
+        return self.nodes[index]
+
+
+class _EntryPage:
+    def __init__(self, nodes):
+        self.nodes = nodes
+        self.waits = 0
+
+    def locator(self, selector):
+        if "u_cbox_comment" in selector and "comment_box" not in selector:
+            return _NodeList(self.nodes)
+        return _NodeList([])
+
+    def wait_for_timeout(self, ms):
+        self.waits += 1
+
+
+def _reply_node(info: str, *, ancestor: str = "", comment_id: str = "9001", text: str = "감사합니다."):
+    return _CommentNode(
+        {"class": f"u_cbox_comment __comment_{comment_id}", "data-info": info},
+        author="나",
+        text=text,
+        ancestor=ancestor,
+    )
+
+
+def _parent_draft(comment_id: str = "100", text: str = "감사합니다.") -> dict:
+    return {
+        "reply_id": "rep-parent",
+        "comment_id": comment_id,
+        "post_url": "https://blog.naver.com/your-naver-blog-id/1",
+        "text": text,
+        "digest": "x",
+        "status": "approved",
+    }
+
+
+def test_page_comments_reads_parent_metadata_then_ancestor():
+    meta = _reply_node("commentNo:'9001',parentCommentNo:'100'")
+    entries = comments_mod._page_comments(_EntryPage([meta]))
+    assert entries[0]["comment_id"] == "9001"
+    assert entries[0]["reply_to_comment_id"] == "100"
+
+    nested = _reply_node(
+        "commentNo:'150'",
+        comment_id="150",
+        text="이미 달린 답글입니다.",
+        ancestor="u_cbox_comment __comment_100\ncommentNo:'100'",
+    )
+    entries = comments_mod._page_comments(_EntryPage([nested]))
+    assert entries[0]["reply_to_comment_id"] == "100"
+
+    same = _reply_node(
+        "commentNo:'9001',parentCommentNo:'9001'",
+        ancestor="u_cbox_comment __comment_100\ncommentNo:'100'",
+    )
+    entries = comments_mod._page_comments(_EntryPage([same]))
+    assert entries[0]["reply_to_comment_id"] == "100"
+
+    top = _reply_node("commentNo:'101'", comment_id="101", text="좋은 정보 감사합니다!")
+    entries = comments_mod._page_comments(_EntryPage([top]))
+    assert entries[0]["reply_to_comment_id"] == ""
+
+
+def test_wait_for_posted_comment_requires_parent():
+    page = _EntryPage([_reply_node("commentNo:'9001',parentCommentNo:'100'")])
+    found = comments_mod._wait_for_posted_comment(
+        page, "감사합니다.", set(), reply_to="100", timeout_ms=0
+    )
+    assert found == "9001"
+    assert page.waits == 0
+
+    nested = _EntryPage(
+        [
+            _reply_node(
+                "commentNo:'9001'",
+                ancestor="u_cbox_comment __comment_100\ncommentNo:'100'",
+            )
+        ]
+    )
+    found = comments_mod._wait_for_posted_comment(
+        nested, "감사합니다.", set(), reply_to="100", timeout_ms=0
+    )
+    assert found == "9001"
+
+
+def test_wait_for_posted_comment_rejects_wrong_or_missing_parent():
+    wrong = _EntryPage([_reply_node("commentNo:'9001',parentCommentNo:'101'")])
+    with pytest.raises(CommentError) as exc:
+        comments_mod._wait_for_posted_comment(
+            wrong, "감사합니다.", set(), reply_to="100", timeout_ms=0
+        )
+    assert exc.value.reason == "comment_post_mismatch"
+    assert "reply_target_mismatch" in exc.value.detail
+    assert "observed='101'" in exc.value.detail
+    assert wrong.waits == 0
+
+    missing = _EntryPage([_reply_node("commentNo:'9001'")])
+    with pytest.raises(CommentError) as exc:
+        comments_mod._wait_for_posted_comment(
+            missing, "감사합니다.", set(), reply_to="100", timeout_ms=0
+        )
+    assert exc.value.reason == "comment_post_mismatch"
+    assert "observed=''" in exc.value.detail
+
+    untouched = _EntryPage(
+        [
+            _reply_node("commentNo:'101'", comment_id="101", text="감사합니다."),
+            _reply_node("commentNo:'9001',parentCommentNo:'101'"),
+        ]
+    )
+    with pytest.raises(CommentError) as exc:
+        comments_mod._wait_for_posted_comment(
+            untouched, "감사합니다.", {"101"}, reply_to="100", timeout_ms=0
+        )
+    assert "reply_target_mismatch" in exc.value.detail
+    assert exc.value.detail != "existing_only"
+
+
+def test_wait_for_posted_comment_without_target_accepts_new_text():
+    page = _EntryPage([_reply_node("commentNo:'9001'")])
+    found = comments_mod._wait_for_posted_comment(
+        page, "감사합니다.", set(), reply_to=None, timeout_ms=0
+    )
+    assert found == "9001"
+
+
+def test_verify_reply_checks_parent(monkeypatch, tmp_path):
+    def entries(parent: str):
+        return [
+            {
+                "comment_id": "9001",
+                "text": "감사합니다.",
+                "normalized_text": "감사합니다.",
+                "author": "나",
+                "reply_to_comment_id": parent,
+            }
+        ]
+
+    monkeypatch.setattr(comments_mod, "_page_comments", lambda driver: entries("100"))
+    ok = comments_mod.verify_reply(
+        object(),
+        "https://blog.naver.com/your-naver-blog-id/1",
+        _parent_draft(),
+        posted_comment_id="9001",
+        receipts_dir=tmp_path / "ok",
+    )
+    assert ok.status == "verified"
+
+    monkeypatch.setattr(comments_mod, "_page_comments", lambda driver: entries("101"))
+    wrong = comments_mod.verify_reply(
+        object(),
+        "https://blog.naver.com/your-naver-blog-id/1",
+        _parent_draft(),
+        posted_comment_id="9001",
+        receipts_dir=tmp_path / "wrong",
+    )
+    assert wrong.status == "mismatch"
+    assert any("observed='101'" in item for item in wrong.observed["mismatches"])
+
+    monkeypatch.setattr(comments_mod, "_page_comments", lambda driver: entries(""))
+    missing = comments_mod.verify_reply(
+        object(),
+        "https://blog.naver.com/your-naver-blog-id/1",
+        _parent_draft(),
+        posted_comment_id="9001",
+        receipts_dir=tmp_path / "missing",
+    )
+    assert missing.status == "mismatch"
+    assert any("observed=''" in item for item in missing.observed["mismatches"])
+
+
+class _SubmitButton:
+    def count(self):
+        return 1
+
+    def evaluate(self, script):
+        return None
+
+    @property
+    def first(self):
+        return self
+
+
+class _SubmitWrap:
+    def locator(self, selector):
+        return _SubmitButton()
+
+
+def test_parent_mismatch_after_submit_stays_unknown(cfg_factory, tmp_path, monkeypatch):
+    text = "감사합니다."
+    comment_id = "100"
+    post_url = "https://blog.naver.com/your-naver-blog-id/1"
+    digest = comment_reply_digest(comment_id, post_url, text)
+    draft = {
+        "reply_id": "rep-parent-unknown",
+        "comment_id": comment_id,
+        "post_url": post_url,
+        "text": text,
+        "digest": digest,
+        "status": "approved",
+    }
+    approval = {"reply_id": draft["reply_id"], "digest": digest, "status": "approved"}
+    calls = {"n": 0}
+
+    def comments(page):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return []
+        return [
+            {
+                "comment_id": "9001",
+                "text": text,
+                "normalized_text": text,
+                "author": "나",
+                "reply_to_comment_id": "101",
+            }
+        ]
+
+    monkeypatch.setattr(comments_mod, "login_state", lambda page: "logged_in")
+    monkeypatch.setattr(comments_mod, "select_reply_target", lambda page, cid: None)
+    monkeypatch.setattr(comments_mod, "compose_reply", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        comments_mod,
+        "comment_readback",
+        lambda page: {
+            "box_text": text,
+            "reply_to_comment_id": comment_id,
+            "posted_texts": [],
+        },
+    )
+    monkeypatch.setattr(comments_mod, "_page_comments", comments)
+    monkeypatch.setattr(comments_mod, "_reply_wrap", lambda scope, cid: _SubmitWrap())
+    cfg = cfg_factory()
+    page = _EntryPage([])
+    with State(tmp_path / "state.db") as state:
+        record = comments_mod.post_reply(
+            page, draft, approval, cfg, state, delay_ms=0, submit_timeout_ms=0
+        )
+        assert record["status"] == "unknown"
+        assert record["posted_comment_id"] is None
+        assert "comment_post_mismatch" in record["error"]
+        assert "observed='101'" in record["error"]
+        attempt = state.latest_comment_attempt(draft["reply_id"])
+        assert attempt["status"] == "unknown"
+        with pytest.raises(CommentError) as exc:
+            comments_mod.post_reply(
+                page, draft, approval, cfg, state, delay_ms=0, submit_timeout_ms=0
+            )
+    assert exc.value.reason == "comment_outcome_unknown"

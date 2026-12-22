@@ -222,6 +222,7 @@ def test_post_success_verify_receipt_and_second_post_refuses(page, tmp_path, cfg
             receipts_dir=receipts,
         )
         assert outcome.status == "verified"
+        assert outcome.observed["entry"]["reply_to_comment_id"] == "100"
         assert outcome.receipt_path and Path(outcome.receipt_path).is_file()
         assert any(path.suffix == ".png" for path in receipts.iterdir())
 
@@ -461,3 +462,95 @@ def test_compose_ignores_guide_overlay(page):
     assert mock["guideClicks"] == 0
     assert mock["fieldClicks"] == 0
     assert mock["submitClicks"] == 0
+
+
+def test_verify_existing_parent_metadata(page, tmp_path):
+    page.goto(_url())
+    post_url = page.url
+    nested = _draft(
+        post_url,
+        text="이미 달린 답글입니다.",
+        reply_id="rep-nested",
+        comment_id="100",
+    )
+    receipts = tmp_path / "receipts"
+    matched = verify_reply(
+        page, post_url, nested, posted_comment_id="150", receipts_dir=receipts
+    )
+    assert matched.status == "verified"
+    assert matched.observed["entry"]["reply_to_comment_id"] == "100"
+
+    top_level = _draft(
+        post_url,
+        text="좋은 정보 감사합니다!",
+        reply_id="rep-top",
+        comment_id="100",
+    )
+    missing_parent = verify_reply(
+        page, post_url, top_level, posted_comment_id="101", receipts_dir=receipts / "top"
+    )
+    assert missing_parent.status == "mismatch"
+    assert any(
+        "reply_target_mismatch" in item and "observed=''" in item
+        for item in missing_parent.observed["mismatches"]
+    )
+
+
+def test_wrong_parent_after_submit_is_unknown(page, tmp_path, cfg_factory):
+    page.goto(_url(wrong_parent="101"))
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-wrong-parent")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=400
+        )
+        assert record["status"] == "unknown"
+        assert record["posted_comment_id"] is None
+        assert "comment_post_mismatch" in record["error"]
+        assert "reply_target_mismatch" in record["error"]
+        assert "observed='101'" in record["error"]
+        attempt = state.latest_comment_attempt("rep-wrong-parent")
+        assert attempt["status"] == "unknown"
+        assert attempt["posted_comment_id"] is None
+        with pytest.raises(CommentError) as exc:
+            post_reply(page, draft, _approval(draft), cfg, state, delay_ms=10)
+        assert exc.value.reason == "comment_outcome_unknown"
+    assert page.evaluate("window.__mock.submitClicks") == 1
+
+
+def test_nested_reply_without_parent_metadata_still_posts(page, tmp_path, cfg_factory):
+    page.goto(_url(omit_parent="1"))
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-ancestor")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=1000
+        )
+        assert record["status"] == "posted"
+        assert record["posted_comment_id"] == "9001"
+        outcome = verify_reply(
+            page,
+            post_url,
+            draft,
+            posted_comment_id="9001",
+            receipts_dir=tmp_path / "receipts",
+        )
+    assert outcome.status == "verified"
+    assert outcome.observed["entry"]["reply_to_comment_id"] == "100"
+
+
+def test_detached_reply_without_parent_is_unknown(page, tmp_path, cfg_factory):
+    page.goto(_url(detach_parent="1"))
+    post_url = page.url
+    draft = _draft(post_url, reply_id="rep-detached")
+    cfg = _cfg(cfg_factory)
+    with State(tmp_path / "state.db") as state:
+        record = post_reply(
+            page, draft, _approval(draft), cfg, state, delay_ms=10, submit_timeout_ms=400
+        )
+    assert record["status"] == "unknown"
+    assert record["posted_comment_id"] is None
+    assert "reply_target_mismatch" in record["error"]
+    assert "observed=''" in record["error"]
