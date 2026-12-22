@@ -27,7 +27,7 @@
 | 비공개 발행 | `publish oracle-live-20261222` | `status=published`, attempt `att-b254ec893f5f`, 가시성 `private` |
 | 발행 되읽기 | `verify oracle-live-20261222` | 첫 실행 `mismatch` — `tags_mismatch`만. 실제 PostView 태그 앵커(`a.itemTagfont`, `PostListByTagName`)는 `.se-main-container` 밖 외부 페이지에 있고 콘텐츠 프레임 뒤에 렌더된다는 것을 확인 → 외부 문서 태그 추출·짧은 유한 폴링으로 고친 뒤 `verified` (제목·시퀀스·문단·태그·비공개 표시 모두 일치) |
 | 검색 노출(읽기 전용) | `exposure check --query <읽기 전용 검색어> --url <공개 글>` | 라이브 네이버 블로그 탭 결과에서 대상 글 순위 `4 / top 30` 확인. 별도 검색어에서 `rank=not_found`와 `exposure_missing` 경고도 정상 출력. |
-| 댓글 수집(읽기 전용) | `comments collect --post-url <공개 글>` | `collected=0` — 실제 네이버 댓글 DOM 선택자는 아직 mock 전용이라 라이브 수집·답글·검증은 미검증으로 남김. |
+| 댓글 수집(읽기 전용) | `comments collect --post-url <공개 글>` | `collected=0` (v0.3 시점; v0.4에서 실제 PostView 댓글 DOM 수집·게시·검증 완료 — 아래 댓글 섹션). |
 | 정리 | 브라우저에서 테스트 글 삭제 | 삭제 확인창("삭제된 글은 복구할 수 없습니다") 수락 → 글 목록으로 이동, 공개 글 없음. 임시 CDP 포워딩·데모 피드 서버·임시 키 파일 제거. |
 
 ## 화면
@@ -49,13 +49,15 @@
   되읽기가 전체 문서와 외부 페이지에서 태그를 읽고, 짧게 유한 폴링하며, 이미 같은 글에 있으면
   다시 이동하지 않도록 고쳤습니다.
 
-## 아직 라이브 미검증
+## v0.3 시점의 미검증 항목 (이후 해소)
 
-- 공개 발행, 이미지·소제목·인용·표·구분선 블록의 실제 SmartEditor 조판(현재 mock 선택자뿐이라
-  fail-closed로 멈춤), `link_card`(의도적 미지원).
-- 댓글 수집·초안 승인 뒤 게시·되읽기의 실제 네이버 DOM.
-- 성장 지표는 계정 내보내기 파일 기반이라 라이브 검증 대상이 아니며, 페르소나 LLM 보강의 실제
-  모델 호출은 이번 실행에 포함하지 않았습니다.
+v0.3 실행 당시 남아 있던 항목과 이후 결과입니다.
+
+- 공개 발행, 이미지·소제목·인용·표·구분선 블록의 실제 SmartEditor 조판: v0.4 비공개 전 블록 글과
+  아래 공개 발행 라이브 실행으로 해소. `link_card`는 의도적 미지원 유지.
+- 댓글 수집·초안 승인 뒤 게시·되읽기의 실제 네이버 DOM: 아래 v0.4 댓글 섹션에서 해소.
+- 페르소나 LLM 보강의 실제 모델 호출: 아래 공개 발행 섹션에서 OpenRouter로 확인. 성장 지표는
+  계정 내보내기 파일 기반이며, 실제 라이브 시도 상태로 스냅샷·리포트를 생성해 확인했습니다.
 
 ## v0.4: 비텍스트 블록과 댓글 라이브 (2026-12-22, Oracle A1)
 
@@ -111,6 +113,25 @@
   공개 테스트 글의 자기 댓글에 대한 답글(attempt `catt-6396e83debfd`) `verify` verified(대상 부모 확인 포함),
   공개 글과 댓글·답글 삭제.
 
+## 공개 발행·페르소나 LLM·성장 리포트 라이브 (2026-12-22, 로컬 Mac Chrome)
+
+자기 소유 블로그의 공개 테스트 글(제목 + 문단 2개)로 공개 발행 경로를 확인했습니다. 식별 정보는
+가렸고 테스트 글은 검증 직후 삭제했습니다.
+
+- `publish <post_id> --rehearse` -> rehearsed, `publish <post_id>` -> `published`(public, attempt
+  `att-28473f325e56`), `verify <post_id>` -> `verified`.
+- 로그아웃 상태 확인: 쿠키 없는 별도 Chromium에서 데스크톱 글 URL과 모바일 URL 모두 제목·본문이
+  보였고, 비로그인 HTTP 조회도 200과 제목·본문을 반환했습니다. 공개 글 비로그인 HTTP가 데스크톱
+  빈 셸만 주는 경우 모바일 PostView(`m.blog.naver.com`) HTML로 폴백하도록 고쳤고 단위 테스트를
+  추가했습니다.
+- 삭제: 로그인된 Chrome에서 삭제 확인창("삭제된 글은 복구할 수 없습니다")을 수락한 뒤 로그아웃
+  모바일 조회가 404임을 확인했습니다.
+- 페르소나 LLM: `persona extract --name live-llm --from <sample1> --from <sample2> --llm`을
+  OpenRouter 실제 키로 실행해 어투·어미·구조 습관·블로그 규칙이 보강된 프로필을 저장했습니다.
+- 성장 리포트: 실제 공개/검증 발행 시도가 있는 로컬 상태에서 `growth snapshot --day ... --days 7`과
+  `growth report --days 7 --format markdown`을 실행해 7일 리포트를 생성했습니다. 성장 조회·공감·
+  댓글 지표 자체는 계정 내보내기 파일 기반이며 네이버가 공개 조회수 API를 제공하지 않습니다.
+
 ## English (short)
 
 On 2026-12-22 the v0.3 kit ran on an always-on Oracle Cloud A1 server (Ubuntu 24.04) against a
@@ -123,5 +144,9 @@ blocks share one SmartEditor text component, and PostView tag anchors live outsi
 `exposure check` found a public post at rank 4/30. v0.4 later the same day verified all non-text blocks (heading, quotation line/corner+source, divider,
 resized 3x2 table, image+caption) in a private post (verified) and the real PostView comment DOM
 (collect, live LLM draft, approval, rehearse, post, verify; verified) on an own public test post and
-comment, then deleted both. Public publishing and live growth/persona LLM calls remain unverified. The
-first text test post was deleted and temporary server state was cleaned up.
+comment, then deleted both. A public publish live run on the operator's Mac Chrome (2 text blocks) then
+verified via the logged-out mobile PostView fallback, appeared to a cookie-free browser and raw
+logged-out HTTP (desktop+mobile, 200), and was deleted (logged-out mobile 404). OpenRouter persona
+`--llm` enrichment on two samples and a 7-day growth snapshot/report from real published/verified
+state also ran live; growth metrics remain operator-exported files. The first text test post was
+deleted and temporary server state was cleaned up.

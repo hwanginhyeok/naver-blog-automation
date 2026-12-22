@@ -28,13 +28,13 @@
 - 발행 레이어는 상단 `tpb.publish`로 열고 `#tag-input`이 보일 때만 진행하며, 열리지 않으면 커밋 전에 `publish_layer_not_open`으로 거부합니다. 실제 편집기 기본 공개범위가 공개일 수 있으므로 `label[for="open_private"]`를 눌러 `#open_private` 체크를 확인한 뒤에만 비공개로 커밋합니다.
 - 발행 버튼(`tpb*i.publish`)을 한 번 누른 뒤의 예외·시간 초과는 `unknown`으로 기록하며 **자동 재시도하지 않습니다**. 파이프라인 단계는 멱등하지만 발행은 글당 한 번만 허용됩니다: 같은 글에 `started`/`unknown`/`published` 발행 시도가 있으면 사람이 대조할 때까지 새 발행을 거부(`publish_in_progress`, `publish_outcome_unknown`, `already_published`)하고, `publish.lock` 단일 인스턴스 잠금으로 동시 발행을 막습니다(`publish_lock_busy`).
 - 발행·리허설은 `--rehearse`를 먼저 실행해 실제 편집기에서 전체 조판과 되읽기를 확인한 뒤 진행하는 것을 권장합니다.
-- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)와 모의 PostView iframe fixture(`tests/fixtures/mock_post.html`)로 자동 검증했고, 2026-12-21 운영자 소유 블로그의 비공개 테스트 글 1건(텍스트 1블록)에서 CLI rehearsal·private publish·verify를 1회 확인 후 삭제했습니다(공개 발행·다른 블록·댓글·노출/성장 라이브는 미검증). SPA 대기, `--allow-restore-cancel`, PostView 콘텐츠 프레임/`비공개` 마커 파서는 2026-12 실측 관찰을 반영했지만, 실제 발행 전 자기 블로그에서 `publish --rehearse`와 `verify`로 먼저 확인해야 합니다.
+- **검증 상태(v0.1):** v0.1은 로컬 모의 SmartEditor fixture(`tests/fixtures/mock_editor.html`, 2026-12 실측 DOM 구조 반영)와 모의 PostView iframe fixture(`tests/fixtures/mock_post.html`)로 자동 검증했고, 2026-12-21 운영자 소유 블로그의 비공개 테스트 글 1건(텍스트 1블록)에서 CLI rehearsal·private publish·verify를 1회 확인 후 삭제했습니다(공개 발행·다른 블록·댓글·노출/성장 라이브는 당시 미검증; 이후 v0.4·공개 발행·persona LLM·성장 리포트 라이브로 해소 — `docs/blocks.md` 참조). SPA 대기, `--allow-restore-cancel`, PostView 콘텐츠 프레임/`비공개` 마커 파서는 2026-12 실측 관찰을 반영했지만, 실제 발행 전 자기 블로그에서 `publish --rehearse`와 `verify`로 먼저 확인해야 합니다.
 
 ## 4. 데이터 처리
 
 - 상태·초안·미디어는 `NAVER_BLOG_HOME`(기본 `~/.naver-blog-automation`) 아래 로컬에만 저장됩니다.
 - 발행 결과 검증은 `receipts/<post_id>/` 아래 JSON 영수증과 스크린샷 PNG를 저장합니다. 영수증에는 공개 글의 관찰 내용과 비교 결과가 포함됩니다.
-- 공개 글 검증은 비로그인 HTTP 조회로, 비공개 글 검증은 로그인된 CDP 탭으로 읽습니다. 비공개 글에 사용할 로그인 세션이 없으면 `unverified`로 남기며 `failed`로 바꾸지 않습니다.
+- 공개 글 검증은 비로그인 HTTP 조회로, 비공개 글 검증은 로그인된 CDP 탭으로 읽습니다. 공개 글의 비로그인 HTTP가 데스크톱 빈 셸만 반환하면 모바일 PostView(`m.blog.naver.com`) HTML로 폴백합니다. 비공개 글에 사용할 로그인 세션이 없으면 `unverified`로 남기며 `failed`로 바꾸지 않습니다.
 - 텔레메트리·원격 수집은 없습니다. 알림 웹훅을 설정하면 이벤트 제목·요약만 보내고 본문·비밀값은 보내지 않습니다.
 - `.env`, `state.db*`, `runs/`, `receipts/`, `posts/`, `config/config.yaml`은 `.gitignore`로 저장소에서 제외합니다.
 
@@ -55,14 +55,14 @@
 - 게시·리허설은 입력 전에 대상 댓글을 선택·확인하며 대상이 없으면 타자를 치기 전에 `comment_target_not_found`로 거부합니다. 되읽기의 대상 댓글 id가 초안과 다르면 `comment_readback_mismatch`로 등록하지 않고 닫습니다. 등록 클릭 전 기존 댓글을 스냅샷하고, 클릭 후 새로 생긴 댓글 항목이 정확히 일치할 때만 성공으로 보고 새 댓글 id를 `posted_comment_id`로 저장합니다(기존 댓글 부분 문자열·같은 본문은 성공 아님).
 - 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. once-only 가드는 답글 id가 아니라 대상 댓글 `(post_url, comment_id)`에 묶여 새 초안·새 `reply_id`로도 우회할 수 없으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않습니다. `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
 - 수집한 댓글(작성자, 본문, 게시글 URL), 페르소나 표본과 프로필, 답글 영수증은 `NAVER_BLOG_HOME` 아래 로컬에만 저장됩니다. 개인정보가 포함될 수 있으므로 `state.db`, `persona/`, `receipts/`를 공개 저장소·외부로 내보내지 마세요. 알림 웹훅에는 댓글 본문을 보내지 않습니다.
-- **검증 상태(v0.2, v0.4 갱신):** 모의 CBOX 페이지와 가짜 LLM 전송 테스트를 유지하며, 2026-12-22 Oracle A1에서 실제 PostView 댓글 DOM으로 자기 공개 테스트 글의 자기 댓글 수집 → LLM 초안 → digest 승인 → 리허설 → 게시 → 새 댓글 id/본문 되읽기(`verified`)를 확인한 뒤 테스트 글과 댓글을 삭제했습니다. 실제 사용 전에는 그래도 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요. 공개 발행과 성장/페르소나 라이브 LLM 호출은 미검증입니다.
+- **검증 상태(v0.2, v0.4 갱신):** 모의 CBOX 페이지와 가짜 LLM 전송 테스트를 유지하며, 2026-12-22 Oracle A1에서 실제 PostView 댓글 DOM으로 자기 공개 테스트 글의 자기 댓글 수집 → LLM 초안 → digest 승인 → 리허설 → 게시 → 새 댓글 id/본문 되읽기(`verified`)를 확인한 뒤 테스트 글과 댓글을 삭제했습니다. 실제 사용 전에는 그래도 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요. 2026-12-22 로컬 Chrome에서 공개 테스트 글 공개 발행 → 로그아웃 데스크톱/모바일 노출(HTTP 200) → `verify` verified → 삭제(로그아웃 404)까지 확인했고, 페르소나 `--llm` OpenRouter 보강과 실제 라이브 상태 기반 성장 스냅샷·리포트도 확인했습니다.
 
 ## 7. v0.2 추가: 노출·성장·교류 계획
 
 - 검색 노출 확인(`exposure`)은 네이버 블로그 검색 결과 페이지를 비로그인 읽기 전용 HTTP GET으로만 가져오며, 로그인·쿠키·자격 증명을 사용하거나 저장하지 않습니다. 요청 사이 `exposure.delay_seconds`(기본 2초) 대기하고 `--dry-run`은 네트워크와 DB를 건드리지 않습니다.
 - 교류 계획(`engagement`)은 후보 정리와 일일 제안만 하며 자동 방문·자동 팔로우·자동 댓글·자동 좋아요를 하지 않습니다. 계획은 메시지를 보내지 않으며, 실제 댓글은 반드시 `comments`의 사람 승인 digest·상한·once-only 경로를 거칩니다. 후보 데이터에는 다른 블로그의 이름·URL·활동 정보가 포함될 수 있으므로 공개 저장소나 외부로 내보내지 마세요.
 - 성장 지표(`growth`)는 네이버가 제공하지 않는 조회·공감·댓글 수를 운영자가 내보낸 파일로만 가져오며, `state.db`의 `growth_metrics`와 `growth_snapshots`에 로컬 저장됩니다. 텔레메트리·원격 전송은 없고, HTML 리포트는 스크립트·외부 네트워크 자원 없이 이스케이프된 정적 HTML입니다.
-- **검증 상태(v0.2 추가 기능):** 노출 파싱·성장 리포트·교류 계획은 로컬 fixture와 모의 HTTP 전송으로만 검증되었으며 실제 네이버 검색 결과 페이지 등 라이브 환경은 미검증입니다.
+- **검증 상태(v0.2, v0.4 갱신):** 노출 파싱은 2026-12-22 Oracle A1에서 읽기 전용 실제 네이버 검색 결과(공개 글 순위 4/30, `not_found`+`exposure_missing` 경고)로 확인했습니다. 성장은 실제 공개/검증 발행 상태로 `growth snapshot`·마크다운 리포트를 생성해 확인했고(지표는 운영자 내보내기 파일 기반), 교류 계획은 로컬 fixture와 모의 HTTP로만 검증되었으며 실제 이웃 그래프는 라이브 미검증입니다.
 
 ## 8. v0.3: selfcheck, login-check, Place 리뷰
 

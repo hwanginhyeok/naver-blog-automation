@@ -486,17 +486,20 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
 - **Mock LLM:** a fake OpenAI-compatible server (or injected transport).
 - **CI:** ruff + pytest; Playwright Chromium installed; zero secrets; no live
   network calls.
-- **Live check (manual, gated):** rejected unless explicit operator approval;
-  `--rehearse` first; a single private test post then delete; never a public
-  post.
-- **Verification status (v0.1):** the kit is verified end-to-end only against
-  the local mock SmartEditor and PostView fixtures (`tests/fixtures/mock_editor.html`,
-  `tests/fixtures/mock_post.html`, mirroring the Dec-2026 observed DOM), not
-  against live Naver. `browser.py SELECTORS`, the editor SPA wait and the
-  PostView frame/private-marker parser reflect Dec-2026 live observations, but
-  the live Naver CLI run is unverified here and will be recorded by the PM
-  after merge. Run `publish --rehearse` and `verify` on your own blog before
-  any real publish; live publishing is unverified in v0.1.
+- **Live check (manual, gated):** requires explicit operator approval;
+  `--rehearse` first; private-by-default, with a public verification run only
+  on an own clearly labeled test post that is deleted immediately after
+  capture.
+- **Verification status:** mock and fixture tests (`tests/fixtures/mock_editor.html`,
+  `tests/fixtures/mock_post.html`, mirroring the Dec-2026 observed DOM) remain
+  the offline gate. Live evidence on record is summarized in `docs/blocks.md`
+  and `docs/live-demo.md`: private multi-block posts, public publish + logged-out
+  verify + delete, real PostView comments collect/reply/verify, read-only
+  exposure check, live OpenRouter persona enrichment, and a growth
+  snapshot/report from real published/verified state. `link_card` stays
+  intentionally unsupported, `review_place` stays research-only, and growth
+  metrics still come from operator-exported files. Run `publish --rehearse`
+  and `verify` on your own blog before any real publish.
 
 ## 10. Repository layout
 
@@ -532,7 +535,7 @@ link-card insertion, automatic approval, cloud deployment.
 
 v0.2 adds five blocks to the same rules: fail-closed, dry-run first, human approval bound to a
 digest, once-only external writes with a single-instance lock and no automatic retry, mock-editor
-verification only (live Naver remains unverified).
+verification plus the live evidence summarized in `docs/blocks.md`.
 
 ### Blocks
 
@@ -721,7 +724,7 @@ engagement action `planned` | `done` | `skipped`.
 - Verification status: v0.2 additions are verified against local fixtures and mock pages
   (`tests/fixtures/mock_comment.html`, recorded search HTML). Comment list and reply anchors follow
   the 2026-12-22 PostView CBOX survey (nested frame, floating opener, `li.u_cbox_comment`). Live
-  Naver comment submission remains unverified until rehearsed on the operator's own blog.
+  Naver comment submission is live-verified on an own test post (2026-12-22); still rehearse on your own blog first.
 
 ## 13. Capability self-check and login-check
 
