@@ -1,10 +1,12 @@
 # ruff: noqa: BLE001, S110, S112
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -608,22 +610,62 @@ def _refocus_body_paragraph(page: Any) -> None:
         area.first.click()
 
 
+# Keep the selector in the script. The second evaluate argument was not applied,
+# so the hint stayed, and the inner_text fallback copied it into the readback.
+_PLACEHOLDER_TEXT_JS = (
+    "el => {"
+    " const clone = el.cloneNode(true);"
+    f" clone.querySelectorAll({json.dumps(SELECTORS['placeholder'])})"
+    ".forEach(node => node.remove());"
+    " clone.querySelectorAll('br').forEach(br => br.replaceWith('\\n'));"
+    " return clone.textContent || '';"
+    "}"
+)
+_VOID_TAGS = frozenset({"br", "img", "hr", "wbr", "area", "col"})
+
+
+class _PlaceholderHTMLParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip_depth = 0
+        self._stack: list[bool] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        name = tag.lower()
+        classes = " ".join(value or "" for key, value in attrs if key == "class").split()
+        if name == "br" and self._skip_depth == 0:
+            self.parts.append("\n")
+        if name in _VOID_TAGS:
+            return
+        skipping = self._skip_depth > 0 or "se-placeholder" in classes
+        self._stack.append(skipping)
+        if skipping:
+            self._skip_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in _VOID_TAGS or not self._stack:
+            return
+        if self._stack.pop() and self._skip_depth:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self.parts.append(data)
+
+
+def _strip_placeholder_html(html: str) -> str:
+    parser = _PlaceholderHTMLParser()
+    parser.feed(html)
+    parser.close()
+    return "".join(parser.parts)
+
+
 def _text_without_placeholder(node: Any) -> str:
     try:
-        raw = node.evaluate(
-            """(el, placeholder) => {
-                const clone = el.cloneNode(true);
-                clone.querySelectorAll(placeholder).forEach(n => n.remove());
-                clone.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
-                return clone.textContent || "";
-            }""",
-            SELECTORS["placeholder"],
-        )
+        raw = node.evaluate(_PLACEHOLDER_TEXT_JS)
     except Exception:
-        try:
-            raw = node.inner_text()
-        except Exception:
-            raw = node.text_content() or ""
+        raw = _strip_placeholder_html(node.inner_html())
     return normalize_text(raw)
 
 

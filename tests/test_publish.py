@@ -325,6 +325,39 @@ def test_selectors_use_real_editor_anchors_without_stale_ones():
     assert "select[data-role" not in joined
 
 
+def test_text_without_placeholder_strips_quote_cite_caption_and_cell():
+    from naver_blog_automation.publish import (
+        _PLACEHOLDER_TEXT_JS,
+        _text_without_placeholder,
+    )
+
+    assert "querySelectorAll(placeholder)" not in _PLACEHOLDER_TEXT_JS
+    assert '.se-placeholder' in _PLACEHOLDER_TEXT_JS
+    assert "replaceWith" in _PLACEHOLDER_TEXT_JS
+
+    class Node:
+        def __init__(self, html: str) -> None:
+            self.html = html
+
+        def evaluate(self, script: str, *args: object) -> str:
+            assert script == _PLACEHOLDER_TEXT_JS
+            assert args == ()
+            raise RuntimeError("evaluate did not receive the placeholder selector")
+
+        def inner_html(self) -> str:
+            return self.html
+
+    samples = {
+        '<span class="se-placeholder">인용구를 입력하세요</span>코너 인용': "코너 인용",
+        '<span class="se-ff-system se-placeholder">출처 입력</span>공식 자료': "공식 자료",
+        '<span class="se-placeholder">출처 입력</span>': "",
+        '<span class="se-placeholder">사진 설명을 입력하세요</span>표지 캡션': "표지 캡션",
+        '<span class="se-placeholder">내용</span>가<br>나': "가 나",
+    }
+    for html, expected in samples.items():
+        assert _text_without_placeholder(Node(html)) == expected
+
+
 def test_compare_content_readback_ignores_layer_and_published_url_patterns():
     from naver_blog_automation.publish import _is_published_url
 
