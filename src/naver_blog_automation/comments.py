@@ -86,8 +86,18 @@ QUESTION_RE = re.compile(
     r"있나요|되나요|인가요|할까요|일까요|건가요|을까요|를까요|한가요|가요|나요|까요)"
 )
 _COMMENT_ID_CLASS_RE = re.compile(r"__comment_(\d+)")
-_COMMENT_ID_INFO_RE = re.compile(r"commentNo:'(\d+)'")
+_COMMENT_ID_INFO_RE = re.compile(r"(?<![A-Za-z])commentNo:'(\d+)'")
+_PARENT_COMMENT_INFO_RE = re.compile(r"parentCommentNo:'(\d+)'")
 _REPLY_FIELD_ID_RE = re.compile(r"__reply_textarea_(\d+)")
+_ANCESTOR_COMMENT_JS = (
+    "(el) => {"
+    " const parent = el.parentElement && el.parentElement.closest('li.u_cbox_comment');"
+    " if (!parent) return '';"
+    " const cls = parent.getAttribute('class') || '';"
+    " const info = parent.getAttribute('data-info') || '';"
+    " return cls + '\\n' + info;"
+    "}"
+)
 _CSS_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 _SCOPE_WAIT_MS = 8000
 _SCOPE_POLL_MS = 200
@@ -871,6 +881,42 @@ def _comment_id_from_node(node: Any) -> str:
     return match.group(1) if match else ""
 
 
+def _id_from_class_and_info(class_name: str, info: str) -> str:
+    match = _COMMENT_ID_CLASS_RE.search(class_name)
+    if match:
+        return match.group(1)
+    match = _COMMENT_ID_INFO_RE.search(info)
+    return match.group(1) if match else ""
+
+
+def _ancestor_comment_id(node: Any) -> str:
+    try:
+        raw = node.evaluate(_ANCESTOR_COMMENT_JS)
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    class_name, _, info = str(raw).partition("\n")
+    return _id_from_class_and_info(class_name, info)
+
+
+def _parent_comment_id(node: Any, own_id: str) -> str:
+    """parentCommentNo when it differs from this item; else the enclosing comment li."""
+    match = _PARENT_COMMENT_INFO_RE.search(_attr(node, "data-info"))
+    if match and match.group(1) != own_id:
+        return match.group(1)
+    ancestor = _ancestor_comment_id(node)
+    if ancestor and ancestor != own_id:
+        return ancestor
+    return ""
+
+
+def _reply_parent_ok(entry: dict, reply_to: str | None) -> bool:
+    if not reply_to:
+        return True
+    return str(entry.get("reply_to_comment_id") or "") == str(reply_to)
+
+
 def _text_of(root: Any, selector: str) -> str:
     try:
         loc = root.locator(selector)
@@ -905,6 +951,7 @@ def _read_comment_item(node: Any) -> dict | None:
         "comment_id": comment_id,
         "author": _text_of(root, SELECTORS["comment_author"]),
         "text": text,
+        "reply_to_comment_id": _parent_comment_id(node, comment_id),
     }
 
 
@@ -1273,7 +1320,7 @@ def _page_comments(page: Any) -> list[dict]:
                 "text": text,
                 "normalized_text": normalize_text(text),
                 "author": item["author"],
-                "reply_to_comment_id": "",
+                "reply_to_comment_id": str(item.get("reply_to_comment_id") or ""),
             }
         )
     return results
@@ -1308,14 +1355,21 @@ def _wait_for_posted_comment(
                 pass
         entries = _page_comments(page)
         new_entries = [entry for entry in entries if entry["comment_id"] not in previous_ids]
+        parent_misses: list[dict] = []
         for entry in new_entries:
             if not expected_norm or entry["normalized_text"] != expected_norm:
                 continue
-            entry_target = entry.get("reply_to_comment_id") or ""
-            if reply_to and entry_target and entry_target != reply_to:
-                continue
-            return str(entry["comment_id"])
+            if _reply_parent_ok(entry, reply_to):
+                return str(entry["comment_id"])
+            parent_misses.append(entry)
         if time.monotonic() >= deadline:
+            if parent_misses:
+                observed_parent = str(parent_misses[0].get("reply_to_comment_id") or "")
+                raise CommentError(
+                    "comment_post_mismatch",
+                    "reply_target_mismatch:"
+                    f"expected={reply_to!r},observed={observed_parent!r}",
+                )
             existing_match = any(
                 entry["normalized_text"] == expected_norm for entry in entries
             )
@@ -1597,8 +1651,8 @@ def verify_reply(
                     f"reply_text_mismatch:expected={expected!r},"
                     f"observed={entry['normalized_text']!r}"
                 )
-            entry_target = entry.get("reply_to_comment_id") or ""
-            if entry_target and expected_target and entry_target != expected_target:
+            entry_target = str(entry.get("reply_to_comment_id") or "")
+            if expected_target and entry_target != expected_target:
                 mismatches.append(
                     f"reply_target_mismatch:expected={expected_target!r},"
                     f"observed={entry_target!r}"

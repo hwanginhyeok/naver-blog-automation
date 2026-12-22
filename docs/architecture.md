@@ -638,8 +638,12 @@ engagement action `planned` | `done` | `skipped`.
   (`comment_readback_mismatch` includes the reply target id). Record existing comment ids
   BEFORE submit, then activate that wrap's `button.u_cbox_btn_upload` once with `element.click()`
   (`evaluate("e=>e.click()")`, not a pointer click), then wait for a NEW
-  `li.u_cbox_comment` whose id was not in the snapshot and whose `.u_cbox_contents` text matches.
-  A substring hit on an existing comment is not success. Store `posted_comment_id` on the attempt.
+  `li.u_cbox_comment` whose id was not in the snapshot, whose `.u_cbox_contents` text matches,
+  and whose parent is the draft `comment_id`. Parent is `data-info` `parentCommentNo:'<id>'`
+  when that id differs from the item's own id; otherwise the enclosing ancestor
+  `li.u_cbox_comment` id; otherwise empty. A present parent that differs, or a missing parent
+  while a target is expected, is `comment_post_mismatch` (not success). A substring hit on an
+  existing comment is not success. Store `posted_comment_id` on the attempt.
   Any failure after submit → `unknown` with no new id, no auto-retry. Caps, digest, and once-only
   rules are unchanged. Caps enforced before opening the browser: `comment_daily_cap_reached`,
   `comment_interval_not_elapsed`; the KST-day count and interval include both `posted` and
@@ -648,8 +652,10 @@ engagement action `planned` | `done` | `skipped`.
   field, reads it back, saves a receipt PNG/JSON, never clicks submit, clears the reply field
   and closes the tab. `verify_reply(driver,
   post_url, draft, posted_comment_id=None)` uses the same PostView scope and opens the comment
-  panel, then requires the recorded `posted_comment_id` and checks that entry's text. Without a
-  recorded id, or when the page is public/logged-out, it returns `unverified`. A substring match
+  panel, then requires the recorded `posted_comment_id` and checks that entry's text and that
+  its parent comment id equals the draft `comment_id`. A missing or different parent is
+  `mismatch`. Without a recorded id, or when the page is public/logged-out, it returns
+  `unverified`. A substring match
   on a pre-existing comment is never `verified`. Saves `receipts/comments/<reply_id>/`.
 - CLI: `comments import FILE`, `comments collect --post-url URL [--dry-run]`, `comments list
   [--status S]`, `comments show <reply_id>`, `comments draft [--comment-id ID | --all] [--dry-run]`,
