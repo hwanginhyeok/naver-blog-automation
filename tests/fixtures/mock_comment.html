@@ -114,6 +114,7 @@
       writeClicks: 0,
       guideClicks: 0,
       fieldClicks: 0,
+      replyClicks: 0,
       replyTarget: null,
       posted: [],
       postedTargets: []
@@ -133,6 +134,7 @@
       document.body.dataset.writeClicks = String(mock.writeClicks);
       document.body.dataset.guideClicks = String(mock.guideClicks);
       document.body.dataset.fieldClicks = String(mock.fieldClicks);
+      document.body.dataset.replyClicks = String(mock.replyClicks);
       document.body.dataset.replyTarget = mock.replyTarget || "";
     }
     syncMock();
@@ -296,6 +298,10 @@
           if (!li) { return; }
           var matched = String(li.className).match(/__comment_(\d+)/);
           if (!matched) { return; }
+          mock.replyClicks += 1;
+          syncMock();
+          if (params.get("never_bind") === "1") { return; }
+          if (params.get("late_bind") === "1" && mock.replyClicks < 2) { return; }
           showReply(matched[1]);
         });
       });
