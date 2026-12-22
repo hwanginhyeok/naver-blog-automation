@@ -1,3 +1,3 @@
 """Naver Blog Automation Kit — local-first pipeline with a digest-bound human approval gate."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

@@ -55,7 +55,7 @@
 - 게시·리허설은 입력 전에 대상 댓글을 선택·확인하며 대상이 없으면 타자를 치기 전에 `comment_target_not_found`로 거부합니다. 되읽기의 대상 댓글 id가 초안과 다르면 `comment_readback_mismatch`로 등록하지 않고 닫습니다. 등록 클릭 전 기존 댓글을 스냅샷하고, 클릭 후 새로 생긴 댓글 항목이 정확히 일치할 때만 성공으로 보고 새 댓글 id를 `posted_comment_id`로 저장합니다(기존 댓글 부분 문자열·같은 본문은 성공 아님).
 - 댓글 게시는 사람이 승인한 digest와 정확히 일치할 때만 허용하며(`not_approved`, `digest_mismatch`), 승인 없이 `--dry-run`/리허설 외 게시하지 않습니다. once-only 가드는 답글 id가 아니라 대상 댓글 `(post_url, comment_id)`에 묶여 새 초안·새 `reply_id`로도 우회할 수 없으며(`comment_already_posted`, `comment_outcome_unknown`, `comment_in_progress`), 등록 클릭 이후 실패는 `unknown`으로 기록하고 자동 재시도하지 않습니다. `comments.lock`으로 동시 실행을 막습니다(`comment_lock_busy`).
 - 수집한 댓글(작성자, 본문, 게시글 URL), 페르소나 표본과 프로필, 답글 영수증은 `NAVER_BLOG_HOME` 아래 로컬에만 저장됩니다. 개인정보가 포함될 수 있으므로 `state.db`, `persona/`, `receipts/`를 공개 저장소·외부로 내보내지 마세요. 알림 웹훅에는 댓글 본문을 보내지 않습니다.
-- **검증 상태(v0.2):** 페르소나와 댓글 기능은 로컬 모의 페이지(`tests/fixtures/mock_comment.html`)와 주입한 가짜 LLM 전송으로만 검증되었으며 실제 네이버 댓글 DOM·대상 댓글 선택·새 댓글 감지·등록·검증은 미검증입니다. `browser.py SELECTORS`의 댓글 선택자는 best-effort입니다. 실제 게시 전에 반드시 자기 블로그에서 `comments post <reply_id> --rehearse`로 대상 선택과 새 댓글 감지 동작을 먼저 확인하세요.
+- **검증 상태(v0.2, v0.4 갱신):** 모의 CBOX 페이지와 가짜 LLM 전송 테스트를 유지하며, 2026-12-22 Oracle A1에서 실제 PostView 댓글 DOM으로 자기 공개 테스트 글의 자기 댓글 수집 → LLM 초안 → digest 승인 → 리허설 → 게시 → 새 댓글 id/본문 되읽기(`verified`)를 확인한 뒤 테스트 글과 댓글을 삭제했습니다. 실제 사용 전에는 그래도 자기 블로그에서 `comments post <reply_id> --rehearse`로 먼저 확인하세요. 공개 발행과 성장/페르소나 라이브 LLM 호출은 미검증입니다.
 
 ## 7. v0.2 추가: 노출·성장·교류 계획
 
@@ -66,6 +66,6 @@
 
 ## 8. v0.3: selfcheck, login-check, Place 리뷰
 
-- `selfcheck` 기본 모드는 임시 상태에서 블록 기능을 오프라인으로만 검사합니다. 네트워크, CDP, LLM을 쓰지 않고 API 키도 읽지 않습니다. `--live`는 설정·상태 디렉터리, loopback CDP 도달, 대상 블로그 일치, 로그인 세션만 읽습니다. 클릭, 입력, 발행, 상태 쓰기, 로그인을 하지 않습니다.
-- `login-check`는 loopback CDP로 세션만 읽습니다. 로그인 폼을 채우지 않고, 자격 증명을 묻거나 저장하지 않습니다. 대상 블로그가 맞고 `logged_in`일 때만 종료 코드 0입니다.
+- `selfcheck` 기본 모드는 임시 상태에서 블록 기능을 오프라인으로만 검사합니다. 네트워크, CDP, LLM을 쓰지 않고 API 키도 읽지 않습니다. `--live`는 설정·상태 디렉터리, loopback CDP 도달, 편집기 준비 앵커, 대상 블로그 일치, 로그인 세션을 점검합니다. 직접 연 탭에서 편집기 URL을 한 번 열되(일반 GET) 클릭, 입력, 발행, 상태 쓰기, 로그인을 하지 않으며, 페이지 자체 자동저장 상태는 남을 수 있습니다.
+- `login-check`는 loopback CDP로 세션을 확인합니다. 직접 연 탭에서 편집기 앵커가 뜬 뒤에만 `logged_in`을 보고하며, 클릭·입력·발행·상태 쓰기는 없습니다. 로그인 폼을 채우지 않고, 자격 증명을 묻거나 저장하지 않습니다. 대상 블로그가 맞고 `logged_in`일 때만 종료 코드 0입니다.
 - 네이버 Place 방문리뷰 자동 등록은 포함하지 않습니다. 영수증·방문 인증 기반 리뷰를 대신 제출하면 약관·계정 제재 위험이 커서, 가능성 조사([naver-review-research.md](naver-review-research.md))로만 둡니다. `selfcheck`는 이 항목을 `info`로만 보고합니다.

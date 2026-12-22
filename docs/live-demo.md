@@ -57,6 +57,51 @@
 - 성장 지표는 계정 내보내기 파일 기반이라 라이브 검증 대상이 아니며, 페르소나 LLM 보강의 실제
   모델 호출은 이번 실행에 포함하지 않았습니다.
 
+## v0.4: 비텍스트 블록과 댓글 라이브 (2026-12-22, Oracle A1)
+
+같은 서버에서 비텍스트 블록과 실제 댓글 DOM을 이어서 검증했습니다. 테스트 글·댓글은 공개 범위에 맞춰
+정리 후 삭제했고, 개인 계정·블로그 식별 정보는 가렸습니다.
+
+### 비텍스트 블록
+
+비공개 테스트 글 `oracle-v04-20261222` (제목·문단·소제목·인용 line+출처·인용 corner·구분선·3×2 표·
+이미지+캡션)로 실행했습니다.
+
+- 실제 SmartEditor 조판: 소제목은 문단 서식을 소제목으로 바꿔 입력하고 Enter로 다음 본문을 자동
+  시작, 인용은 도구 메뉴에서 line/corner를 고르고 인용 본문·출처 입력, 구분선은 기본 삽입 버튼,
+  표는 기본 3×3을 열/행 선택+Delete와 추가 버튼으로 3×2로 조정해 셀 입력, 이미지는 파일 선택기로
+  업로드한 뒤 이미지를 눌러 캡션 입력. 인용·표 뒤에는 하단 "본문 추가" 버튼(`.se-canvas-bottom-button`)으로
+  다음 문단을 시작했습니다.
+- `publish oracle-v04-20261222 --rehearse` -> rehearsed, `publish` -> published(private, attempt
+  `att-f640700cabd3`), `verify` -> `verified`. 되읽기 시퀀스: text, heading, text, quotation, divider,
+  table, text, image, quotation, text. 테스트 글은 삭제 확인창을 수락해 삭제했습니다.
+
+![비공개 리허설 영수증 — 이미지 캡션과 인용 corner](assets/live-demo/v04-editor-rehearsed.png)
+
+![되읽기 영수증 — 전체 블록(광고 영역 제외)](assets/live-demo/v04-postview-content.png)
+
+### 댓글
+
+자기 소유 공개 테스트 글(문단 1개)을 비공개 리허설 후 공개 발행하고, 그 글에 자기 댓글 1건을 직접
+남긴 뒤 키트로 이어서 검증했습니다.
+
+- `comments collect --post-url <공개 글>`: 실제 PostView CBOX에서 댓글 1건 수집(`collected=1 imported=1`).
+- `comments draft --all`: OpenRouter로 답글 초안 생성, `comments approve`로 digest 승인.
+- `comments post <reply_id> --rehearse`: 실제 답글 입력란에 채우고 되읽기, 게시 안 함(`rehearsed`).
+- `comments post <reply_id>`: `posted` (attempt `catt-0d8e7f441edc`), `comments verify` -> `verified`
+  (새 댓글 id와 본문 일치). 공개 테스트 글과 댓글·답글은 삭제 확인창을 수락해 함께 삭제했습니다.
+
+![댓글 되읽기 영수증 — 테스트 댓글과 키트가 게시한 답글(식별 정보 가림)](assets/live-demo/v04-comments-verify.png)
+
+### 이 실행에서 고친 것
+
+- 소제목 다음 블록은 Enter가 문단 서식을 본문으로 자동 복귀시키므로 별도 서식 초기화를 하지 않습니다.
+- 인용·표 뒤에는 Enter가 블록 안에 머뭅니다. 하단 `본문 추가` 버튼으로 다음 텍스트 문단을 시작합니다.
+- 표 행/열 선택·추가 버튼은 크기 조절 오버레이에 가려지므로 요소 클릭(`element.click()`)으로 누릅니다.
+- 이미지 캡션은 이미지를 클릭해 선택해야 보입니다.
+- 댓글 입력란은 안내 오버레이가 포인터 클릭을 가로채므로 포커스로 입력하고, 등록 버튼은 요소 클릭으로
+  한 번 누릅니다. 댓글이 없는 글에서는 두 번째 `a.btn_comment`(댓글 쓰기)가 입력 폼을 엽니다.
+
 ## English (short)
 
 On 2026-12-22 the v0.3 kit ran on an always-on Oracle Cloud A1 server (Ubuntu 24.04) against a
@@ -66,6 +111,8 @@ rehearsal failed closed because heading/quotation/table/divider/image editor con
 mock-only. A private two-paragraph text post exposed two real-editor findings — consecutive text
 blocks share one SmartEditor text component, and PostView tag anchors live outside the content frame
 — both fixed, after which rehearse -> publish (private) -> verify returned `verified`. Read-only
-`exposure check` found a public post at rank 4/30. Live comment collection still returns 0 because
-real comment DOM selectors are not implemented; those remain mock-verified only. The test post was
-deleted and temporary server state was cleaned up.
+`exposure check` found a public post at rank 4/30. v0.4 later the same day verified all non-text blocks (heading, quotation line/corner+source, divider,
+resized 3x2 table, image+caption) in a private post (verified) and the real PostView comment DOM
+(collect, live LLM draft, approval, rehearse, post, verify; verified) on an own public test post and
+comment, then deleted both. Public publishing and live growth/persona LLM calls remain unverified. The
+first text test post was deleted and temporary server state was cleaned up.
