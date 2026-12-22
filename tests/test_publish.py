@@ -289,9 +289,39 @@ def test_selectors_use_real_editor_anchors_without_stale_ones():
     assert SELECTORS["restore_popup"] == ".se-popup-alert-confirm"
     assert SELECTORS["publish_confirm_button"] == ".se-popup-button-confirm"
     assert "publish_button" not in SELECTORS
+    assert SELECTORS["toolbar_text_format"] == (
+        'button[data-group="propertyToolbar"][data-name="text-format"]:not([data-role="option"])'
+    )
+    assert SELECTORS["text_format_option"] == (
+        'button[data-group="propertyToolbar"][data-name="text-format"]'
+        '[data-role="option"][data-value="{value}"]'
+    )
+    assert SELECTORS["toolbar_quotation"] == (
+        'div[data-name="insert-quotation"] button[aria-haspopup="true"]'
+    )
+    assert SELECTORS["quotation_option"] == (
+        'button[data-name="quotation"][data-role="option"][data-value="{value}"]'
+    )
+    assert SELECTORS["quotation_text"] == ".se-module-text.se-quote .se-text-paragraph"
+    assert SELECTORS["quotation_source"] == ".se-module-text.se-cite .se-text-paragraph"
+    assert SELECTORS["toolbar_image"] == 'button[data-group="documentToolbar"][data-name="image"]'
+    assert SELECTORS["toolbar_table"] == 'button[data-group="documentToolbar"][data-name="table"]'
+    assert SELECTORS["toolbar_divider"] == (
+        'div[data-name="insert-horizontal-line"] '
+        "button.se-insert-horizontal-line-default-toolbar-button"
+    )
+    assert SELECTORS["table_cell"] == "td.se-cell"
+    assert SELECTORS["table_column_select"].endswith(".se-cell-select-button")
+    assert SELECTORS["table_column_add"].endswith(".se-cell-add-button")
+    assert SELECTORS["image_resource"] == "img.se-image-resource"
+    assert SELECTORS["image_caption"] == ".se-module-text.se-caption .se-text-paragraph"
+    assert "toolbar_heading" not in SELECTORS
+    assert "image_input" not in SELECTORS
+    assert "table_size_item" not in SELECTORS
     joined = " ".join(SELECTORS.values())
     assert ".se-wysiwyg-area" not in joined
     assert "data-toolbar" not in joined
+    assert "data-mock-control" not in joined
     assert "select[data-role" not in joined
 
 

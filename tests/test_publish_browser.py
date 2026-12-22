@@ -116,21 +116,13 @@ def test_compose_and_readback_success(page, tmp_path):
     assert observed["title"] == post["title"]
     assert observed["sequence"] == [
         "text",
-        "text",
         "heading",
         "quotation",
         "image",
         "table",
         "divider",
     ]
-    assert expected_readback(post)["sequence"] == [
-        "text",
-        "heading",
-        "quotation",
-        "image",
-        "table",
-        "divider",
-    ]
+    assert expected_readback(post)["sequence"] == observed["sequence"]
     assert observed["paragraphs"] == [
         "첫 번째 문단입니다.",
         "😀 이모지로 시작하는 문단",
@@ -259,6 +251,73 @@ def test_unsupported_block_refused_before_typing(page):
     mock = page.evaluate("window.__mock")
     assert mock["insertTextCalls"] == 0
     assert page.locator('span[id^="tag-item-"]').count() == 1
+
+
+def test_compose_all_block_kinds_readback(page, tmp_path):
+    image = tmp_path / "cover.png"
+    image.write_bytes(PNG_1X1)
+    post = _post(
+        blocks=[
+            {"type": "text", "text": "첫 문단"},
+            {"type": "text", "text": "둘째 문단"},
+            {"type": "heading", "text": "소제목"},
+            {"type": "quotation", "style": "line", "text": "줄 인용", "source": "출처 기관"},
+            {"type": "quotation", "style": "corner", "text": "코너 인용"},
+            {"type": "divider"},
+            {"type": "table", "rows": [["가", "나", "다"], ["1", "2", "3"]]},
+            {"type": "image", "path": str(image), "caption": "표지 캡션"},
+        ]
+    )
+    _goto(page)
+    compose_in_editor(page, post, delay_ms=10)
+    observed = editor_readback(page)
+    assert (
+        compare_readback(
+            content_readback(expected_readback(post)),
+            content_readback(observed),
+            include_layer=False,
+        )
+        == []
+    )
+    assert observed["sequence"] == [
+        "text",
+        "heading",
+        "quotation",
+        "quotation",
+        "divider",
+        "table",
+        "image",
+    ]
+    assert observed["paragraphs"] == ["첫 문단", "둘째 문단"]
+    assert (
+        page.locator(".se-component.se-text").first.locator(".se-text-paragraph").count()
+        == 2
+    )
+    assert observed["quotations"][1]["source"] == ""
+    assert observed["tables"] == [[["가", "나", "다"], ["1", "2", "3"]]]
+    caption = page.locator(".se-module-text.se-caption .se-text-paragraph").inner_text()
+    assert caption.strip() == "표지 캡션"
+    src = page.locator("img.se-image-resource").get_attribute("src") or ""
+    assert src.startswith("https://")
+    assert src.split("?", 1)[0].endswith("/cover.png")
+
+
+def test_table_resize_adds_column_and_drops_rows(page):
+    post = _post(
+        blocks=[{"type": "table", "rows": [["a", "b", "c", "d"]]}],
+    )
+    _goto(page)
+    compose_in_editor(page, post, delay_ms=10)
+    observed = editor_readback(page)
+    assert observed["tables"] == [[["a", "b", "c", "d"]]]
+    assert (
+        compare_readback(
+            content_readback(expected_readback(post)),
+            content_readback(observed),
+            include_layer=False,
+        )
+        == []
+    )
 
 
 def test_quotation_style_and_source_readback(page):
