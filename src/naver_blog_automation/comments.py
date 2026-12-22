@@ -85,6 +85,15 @@ QUESTION_RE = re.compile(
     r"(?:\?|어떻게|무엇|뭐가|뭔가|왜|언제|어디|누구|얼마|"
     r"있나요|되나요|인가요|할까요|일까요|건가요|을까요|를까요|한가요|가요|나요|까요)"
 )
+_COMMENT_ID_CLASS_RE = re.compile(r"__comment_(\d+)")
+_COMMENT_ID_INFO_RE = re.compile(r"commentNo:'(\d+)'")
+_REPLY_FIELD_ID_RE = re.compile(r"__reply_textarea_(\d+)")
+_CSS_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+_SCOPE_WAIT_MS = 8000
+_SCOPE_POLL_MS = 200
+_OPEN_WAIT_MS = 10000
+_OPEN_POLL_MS = 200
+_BIND_WAIT_MS = 8000
 
 
 class CommentError(Exception):
@@ -221,51 +230,21 @@ def import_comments(
 
 
 def collect_comments(page: Any, post_url: str) -> list[dict]:
-    results: list[dict] = []
     try:
-        locator = page.locator(SELECTORS["comment_item"])
-        count = locator.count()
+        scope = _post_scope(page)
+        _open_comments(scope)
+        entries = _comment_entries(scope)
     except Exception:
-        return results
-    for index in range(count):
-        node = locator.nth(index)
-        try:
-            comment_id = str(node.get_attribute("data-comment-id") or "").strip()
-        except Exception:
-            comment_id = ""
-        if not comment_id:
-            continue
-        author = ""
-        try:
-            author_loc = node.locator(SELECTORS["comment_author"])
-            if author_loc.count() > 0:
-                author = author_loc.first.inner_text().strip()
-            if not author:
-                author = str(node.get_attribute("data-author") or "").strip()
-        except Exception:
-            author = ""
-        text = ""
-        try:
-            text_loc = node.locator(SELECTORS["comment_text"])
-            if text_loc.count() > 0:
-                text = text_loc.first.inner_text().strip()
-            if not text:
-                text = str(node.get_attribute("data-text") or "").strip()
-            if not text:
-                text = node.inner_text().strip()
-        except Exception:
-            text = ""
-        if not text:
-            continue
-        results.append(
-            {
-                "comment_id": comment_id,
-                "post_url": post_url,
-                "author": author,
-                "text": text,
-            }
-        )
-    return results
+        return []
+    return [
+        {
+            "comment_id": item["comment_id"],
+            "post_url": post_url,
+            "author": item["author"],
+            "text": item["text"],
+        }
+        for item in entries
+    ]
 
 
 # drafting
@@ -661,141 +640,433 @@ def _clear_field(page: Any, target: Any) -> None:
         pass
 
 
-def _reply_target_on_page(page: Any) -> str:
+def _page_url(page: Any) -> str:
     try:
-        form = page.locator(SELECTORS["comment_reply_form"])
-        if form.count() > 0:
-            return str(form.first.get_attribute("data-reply-to") or "").strip()
+        return str(getattr(page, "url", "") or "")
+    except Exception:
+        return ""
+
+
+def _frame_url(frame: Any) -> str:
+    try:
+        return str(getattr(frame, "url", "") or "")
+    except Exception:
+        return ""
+
+
+def _wait(scope: Any, ms: int) -> None:
+    waiter = getattr(scope, "wait_for_timeout", None)
+    if waiter is None:
+        owner = getattr(scope, "page", None)
+        waiter = getattr(owner, "wait_for_timeout", None) if owner is not None else None
+    if waiter is None:
+        return
+    try:
+        waiter(ms)
     except Exception:
         pass
+
+
+def _locator_count(scope: Any, selector: str) -> int:
     try:
-        bound = page.locator("[data-reply-to]")
-        if bound.count() > 0:
-            return str(bound.first.get_attribute("data-reply-to") or "").strip()
+        return int(scope.locator(selector).count())
+    except Exception:
+        return 0
+
+
+def _each(locator: Any):
+    try:
+        count = int(locator.count())
+    except Exception:
+        return
+    for index in range(count):
+        yield locator.nth(index)
+
+
+def _is_visible(node: Any) -> bool:
+    try:
+        return bool(node.is_visible())
+    except Exception:
+        return True
+
+
+def _attr(node: Any, name: str) -> str:
+    try:
+        return str(node.get_attribute(name) or "")
+    except Exception:
+        return ""
+
+
+def _click_locator(node: Any) -> None:
+    try:
+        node.click(timeout=1000)
+        return
     except Exception:
         pass
-    return ""
+    node.evaluate("e => e.click()")
+
+
+def _frame_is_postview(frame: Any) -> bool:
+    if "PostView.naver" in _frame_url(frame):
+        return True
+    try:
+        return frame.locator(SELECTORS["comment_frame_probe"]).count() > 0
+    except Exception:
+        return False
+
+
+def _child_frames(page: Any) -> list[Any]:
+    try:
+        frames = list(getattr(page, "frames", None) or [])
+    except Exception:
+        return []
+    main = getattr(page, "main_frame", None)
+    page_url = _page_url(page)
+    children: list[Any] = []
+    for frame in frames:
+        if frame is page or (main is not None and frame is main):
+            continue
+        if page_url and _frame_url(frame) == page_url:
+            continue
+        children.append(frame)
+    return children
+
+
+def _matching_child_frame(page: Any) -> Any | None:
+    for frame in _child_frames(page):
+        if _frame_is_postview(frame):
+            return frame
+    return None
+
+
+def _is_naver_shell(page: Any) -> bool:
+    url = _page_url(page).lower()
+    return "blog.naver.com" in url or "m.blog.naver.com" in url
+
+
+def _post_scope(page: Any, *, timeout_ms: int | None = None, poll_ms: int | None = None) -> Any:
+    """Nested PostView frame when one exists; otherwise the page (mock)."""
+    if getattr(page, "frames", None) is None:
+        return page
+    timeout = _SCOPE_WAIT_MS if timeout_ms is None else timeout_ms
+    poll = _SCOPE_POLL_MS if poll_ms is None else poll_ms
+    deadline = time.monotonic() + timeout / 1000.0
+    while True:
+        match = _matching_child_frame(page)
+        if match is not None:
+            return match
+        if not _is_naver_shell(page):
+            return page
+        if time.monotonic() >= deadline:
+            return page
+        _wait(page, poll)
+
+
+def _comments_present(scope: Any) -> bool:
+    return _locator_count(scope, SELECTORS["comment_item"]) > 0
+
+
+def _write_wrap_present(scope: Any) -> bool:
+    return _locator_count(scope, SELECTORS["comment_reply_wrap"]) > 0
+
+
+def _open_comments(
+    scope: Any, *, timeout_ms: int | None = None, poll_ms: int | None = None
+) -> None:
+    """Open the floating comment panel. Never clicks reply or submit."""
+    if _comments_present(scope):
+        return
+    timeout = _OPEN_WAIT_MS if timeout_ms is None else timeout_ms
+    poll = _OPEN_POLL_MS if poll_ms is None else poll_ms
+    if _locator_count(scope, SELECTORS["comment_open"]) > 0:
+        _click_locator(scope.locator(SELECTORS["comment_open"]).first)
+    deadline = time.monotonic() + timeout / 1000.0
+    while not (_comments_present(scope) or _write_wrap_present(scope)):
+        if time.monotonic() >= deadline:
+            return
+        _wait(scope, poll)
+
+
+def _comment_id_from_node(node: Any) -> str:
+    match = _COMMENT_ID_CLASS_RE.search(_attr(node, "class"))
+    if match:
+        return match.group(1)
+    match = _COMMENT_ID_INFO_RE.search(_attr(node, "data-info"))
+    return match.group(1) if match else ""
+
+
+def _text_of(root: Any, selector: str) -> str:
+    try:
+        loc = root.locator(selector)
+        if loc.count() == 0:
+            return ""
+        return loc.first.inner_text().strip()
+    except Exception:
+        return ""
+
+
+def _own_box(node: Any) -> Any | None:
+    try:
+        box = node.locator(SELECTORS["comment_own_box"])
+        if box.count() > 0:
+            return box.first
+    except Exception:
+        return None
+    return None
+
+
+def _read_comment_item(node: Any) -> dict | None:
+    comment_id = _comment_id_from_node(node)
+    if not comment_id:
+        return None
+    root = _own_box(node)
+    if root is None:
+        return None
+    text = _text_of(root, SELECTORS["comment_text"])
+    if not text:
+        return None
+    return {
+        "comment_id": comment_id,
+        "author": _text_of(root, SELECTORS["comment_author"]),
+        "text": text,
+    }
+
+
+def _comment_entries(scope: Any) -> list[dict]:
+    entries: list[dict] = []
+    seen: set[str] = set()
+    try:
+        locator = scope.locator(SELECTORS["comment_item"])
+    except Exception:
+        return entries
+    for node in _each(locator):
+        item = _read_comment_item(node)
+        if item is None or item["comment_id"] in seen:
+            continue
+        seen.add(item["comment_id"])
+        entries.append(item)
+    return entries
+
+
+def _element_id(node: Any) -> str:
+    return _attr(node, "id")
+
+
+def _reply_field_id_matches(node: Any, comment_id: str) -> bool:
+    match = _REPLY_FIELD_ID_RE.search(_element_id(node))
+    return bool(match and match.group(1) == str(comment_id))
+
+
+def _iter_visible(scope: Any, selector: str):
+    try:
+        locator = scope.locator(selector)
+    except Exception:
+        return
+    for node in _each(locator):
+        if _is_visible(node):
+            yield node
+
+
+def _active_reply_field(scope: Any, comment_id: str | None = None) -> Any | None:
+    if comment_id:
+        selector = SELECTORS["comment_reply_input"].format(comment_id=comment_id)
+        for node in _iter_visible(scope, selector):
+            if _reply_field_id_matches(node, comment_id):
+                return node
+        return None
+    for node in _iter_visible(scope, SELECTORS["comment_input"]):
+        if _REPLY_FIELD_ID_RE.search(_element_id(node)):
+            return node
+    return None
+
+
+def _field_in(root: Any, comment_id: str) -> Any | None:
+    selector = SELECTORS["comment_reply_input"].format(comment_id=comment_id)
+    try:
+        locator = root.locator(selector)
+    except Exception:
+        return None
+    for node in _each(locator):
+        if _is_visible(node) and _reply_field_id_matches(node, comment_id):
+            return node
+    return None
+
+
+def _reply_wrap(scope: Any, comment_id: str) -> Any | None:
+    inner = SELECTORS["comment_reply_input"].format(comment_id=comment_id)
+    selector = f"{SELECTORS['comment_reply_wrap']}:has({inner})"
+    try:
+        locator = scope.locator(selector)
+    except Exception:
+        return None
+    for wrap in _each(locator):
+        if _is_visible(wrap) and _field_in(wrap, comment_id) is not None:
+            return wrap
+    return None
+
+
+def _reply_target_on_scope(scope: Any) -> str:
+    field = _active_reply_field(scope)
+    if field is None:
+        return ""
+    match = _REPLY_FIELD_ID_RE.search(_element_id(field))
+    return match.group(1) if match else ""
+
+
+def _find_comment_item(scope: Any, comment_id: str) -> Any | None:
+    selector = SELECTORS["comment_target"].format(comment_id=comment_id)
+    try:
+        locator = scope.locator(selector)
+    except Exception:
+        return None
+    for node in _each(locator):
+        if _comment_id_from_node(node) == comment_id:
+            return node
+    return None
+
+
+def _wait_until(scope: Any, predicate: Any, timeout_ms: int, poll_ms: int) -> bool:
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while True:
+        try:
+            if predicate():
+                return True
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        _wait(scope, poll_ms)
 
 
 def select_reply_target(page: Any, comment_id: str) -> None:
     cid = str(comment_id or "").strip()
     if not cid:
         raise CommentError("comment_target_not_found", "empty")
-    try:
-        target = page.locator(SELECTORS["comment_target"].format(comment_id=cid))
-        count = target.count()
-    except Exception:
-        count = 0
-    if count == 0:
-        raise CommentError("comment_target_not_found", cid)
-    if _reply_target_on_page(page) == cid:
+    scope = _post_scope(page)
+    _open_comments(scope)
+    if _reply_target_on_scope(scope) == cid:
         return
-    node = target.first
-    reply_button = node.locator(SELECTORS["comment_reply_button"])
+    node = _find_comment_item(scope, cid)
+    if node is None:
+        raise CommentError("comment_target_not_found", cid)
+    root = _own_box(node)
+    if root is None:
+        raise CommentError("comment_target_not_found", f"{cid}:reply_control_missing")
     try:
-        button_count = reply_button.count()
+        button = root.locator(SELECTORS["comment_reply_button"])
+        button_count = button.count()
     except Exception:
         button_count = 0
     if button_count == 0:
         raise CommentError("comment_target_not_found", f"{cid}:reply_control_missing")
-    reply_button.first.click()
-    try:
-        page.wait_for_timeout(20)
-    except Exception:
-        pass
-    observed = _reply_target_on_page(page)
-    if observed != cid:
+    _click_locator(button.first)
+    bound = _wait_until(
+        scope,
+        lambda: _reply_target_on_scope(scope) == cid,
+        _BIND_WAIT_MS,
+        _OPEN_POLL_MS,
+    )
+    if not bound:
+        observed = _reply_target_on_scope(scope)
         raise CommentError("comment_target_not_found", f"{cid}:bind_failed:{observed}")
 
 
-def compose_reply(
-    page: Any, text: str, *, comment_id: str | None = None, delay_ms: int = 500
-) -> None:
-    if comment_id:
-        select_reply_target(page, comment_id)
-    field = page.locator(SELECTORS["comment_input"])
-    if field.count() == 0:
-        raise CommentError("comment_control_missing", SELECTORS["comment_input"])
-    target = field.first
-    target.click()
-    _clear_field(page, target)
+def _type_into(page: Any, field: Any, text: str, delay_ms: int) -> None:
+    field.click()
+    _clear_field(page, field)
     try:
-        target.click()
+        field.click()
     except Exception:
         pass
     value = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     value = " ".join(part.strip() for part in value.splitlines() if part.strip())
     if not value:
         return
+    keyboard = getattr(page, "keyboard", None)
+    if keyboard is None:
+        raise CommentError("comment_control_missing", "keyboard")
     emoji, rest = _split_leading_emoji(value)
     if emoji:
-        page.keyboard.insert_text(emoji)
+        keyboard.insert_text(emoji)
         page.wait_for_timeout(delay_ms)
         if rest:
-            page.keyboard.insert_text(rest)
+            keyboard.insert_text(rest)
             page.wait_for_timeout(delay_ms)
     else:
-        page.keyboard.insert_text(value)
+        keyboard.insert_text(value)
         page.wait_for_timeout(delay_ms)
+
+
+def compose_reply(
+    page: Any, text: str, *, comment_id: str | None = None, delay_ms: int = 500
+) -> None:
+    scope = _post_scope(page)
+    if comment_id:
+        select_reply_target(page, comment_id)
+        field = _active_reply_field(scope, str(comment_id))
+        missing = SELECTORS["comment_reply_input"]
+    else:
+        _open_comments(scope)
+        field = _active_reply_field(scope)
+        missing = SELECTORS["comment_input"]
+    if field is None:
+        raise CommentError("comment_control_missing", missing)
+    _type_into(page, field, text, delay_ms)
+
+
+def _field_text(field: Any) -> str:
+    tag = ""
+    try:
+        tag = str(field.evaluate("el => (el.tagName || '').toLowerCase()"))
+    except Exception:
+        tag = ""
+    if tag in ("textarea", "input"):
+        try:
+            return str(field.input_value())
+        except Exception:
+            return ""
+    try:
+        return str(field.inner_text())
+    except Exception:
+        try:
+            return str(field.text_content() or "")
+        except Exception:
+            return ""
+
+
+def _visible_guide_text(scope: Any, field: Any) -> str:
+    element_id = _element_id(field)
+    if not element_id or not _CSS_ID_RE.fullmatch(element_id):
+        return ""
+    selector = (
+        f"{SELECTORS['comment_reply_wrap']}:has(#{element_id}) {SELECTORS['comment_guide']}"
+    )
+    for node in _iter_visible(scope, selector):
+        try:
+            return normalize_text(node.inner_text())
+        except Exception:
+            return ""
+    return ""
 
 
 def comment_readback(page: Any) -> dict:
+    scope = _post_scope(page)
+    field = _active_reply_field(scope)
     box_text = ""
-    field = page.locator(SELECTORS["comment_input"])
-    if field.count() > 0:
-        target = field.first
-        tag = ""
-        try:
-            tag = str(target.evaluate("el => (el.tagName || '').toLowerCase()"))
-        except Exception:
-            tag = ""
-        if tag in ("textarea", "input"):
-            try:
-                box_text = target.input_value()
-            except Exception:
-                box_text = ""
-        else:
-            try:
-                box_text = target.inner_text()
-            except Exception:
-                try:
-                    box_text = target.text_content() or ""
-                except Exception:
-                    box_text = ""
-        normalized_box = normalize_text(box_text)
-        hint_loc = page.locator(SELECTORS["comment_hint"])
-        if hint_loc.count() > 0:
-            try:
-                hint_text = normalize_text(hint_loc.first.inner_text())
-                visible = bool(hint_loc.first.is_visible())
-                if visible and hint_text and normalized_box == hint_text:
-                    normalized_box = ""
-            except Exception:
-                pass
-        box_text = normalized_box
-    else:
-        box_text = ""
-    posted: list[str] = []
-    locator = page.locator(SELECTORS["comment_posted_text"])
-    try:
-        count = locator.count()
-    except Exception:
-        count = 0
-    for index in range(count):
-        try:
-            raw = locator.nth(index).inner_text()
-        except Exception:
-            try:
-                raw = locator.nth(index).text_content() or ""
-            except Exception:
-                raw = ""
-        value = normalize_text(raw)
-        if value:
-            posted.append(value)
+    if field is not None:
+        box_text = normalize_text(_field_text(field))
+        guide = _visible_guide_text(scope, field)
+        if guide and box_text == guide:
+            box_text = ""
+    posted = [
+        normalize_text(item["text"])
+        for item in _comment_entries(scope)
+        if normalize_text(item["text"])
+    ]
     return {
-        "box_text": normalize_text(box_text),
+        "box_text": box_text,
         "posted_texts": posted,
-        "reply_to_comment_id": _reply_target_on_page(page),
+        "reply_to_comment_id": _reply_target_on_scope(scope),
     }
 
 
@@ -901,9 +1172,10 @@ def rehearse_reply(
         result["receipt_json"] = str(json_path)
         result["receipt_png"] = str(png_path) if png_path else None
     try:
-        field = page.locator(SELECTORS["comment_input"])
-        if field.count() > 0:
-            _clear_field(page, field.first)
+        scope = _post_scope(page)
+        field = _active_reply_field(scope)
+        if field is not None:
+            _clear_field(page, field)
     except Exception:
         pass
     _close_page_quietly(page)
@@ -913,53 +1185,22 @@ def rehearse_reply(
 
 
 def _page_comments(page: Any) -> list[dict]:
-    results: list[dict] = []
     try:
-        locator = page.locator(SELECTORS["comment_item"])
-        count = locator.count()
+        scope = _post_scope(page)
+        _open_comments(scope)
+        items = _comment_entries(scope)
     except Exception:
-        return results
-    for index in range(count):
-        node = locator.nth(index)
-        try:
-            comment_id = str(node.get_attribute("data-comment-id") or "").strip()
-        except Exception:
-            comment_id = ""
-        if not comment_id:
-            continue
-        text = ""
-        for key in ("comment_posted_text", "comment_text"):
-            try:
-                loc = node.locator(SELECTORS[key])
-                if loc.count() > 0:
-                    text = loc.first.inner_text().strip()
-                    if text:
-                        break
-            except Exception:
-                pass
-        if not text:
-            try:
-                text = node.inner_text().strip()
-            except Exception:
-                text = ""
-        author = ""
-        try:
-            author_loc = node.locator(SELECTORS["comment_author"])
-            if author_loc.count() > 0:
-                author = author_loc.first.inner_text().strip()
-        except Exception:
-            author = ""
-        try:
-            reply_to = str(node.get_attribute("data-reply-to") or "").strip()
-        except Exception:
-            reply_to = ""
+        return []
+    results: list[dict] = []
+    for item in items:
+        text = item["text"]
         results.append(
             {
-                "comment_id": comment_id,
+                "comment_id": item["comment_id"],
                 "text": text,
                 "normalized_text": normalize_text(text),
-                "author": author,
-                "reply_to_comment_id": reply_to,
+                "author": item["author"],
+                "reply_to_comment_id": "",
             }
         )
     return results
@@ -976,8 +1217,9 @@ def _wait_for_posted_comment(
 ) -> str:
     expected_norm = normalize_text(expected)
     deadline = time.monotonic() + timeout_ms / 1000.0
+    scope = _post_scope(page)
     while True:
-        err_loc = page.locator(SELECTORS["comment_error"])
+        err_loc = scope.locator(SELECTORS["comment_error"])
         if err_loc.count() > 0:
             try:
                 if err_loc.first.is_visible():
@@ -1054,8 +1296,12 @@ def post_reply(
         if mismatches:
             _close_page_quietly(page)
             raise CommentError("comment_readback_mismatch", ";".join(mismatches))
+        scope = _post_scope(page)
         previous_ids = {entry["comment_id"] for entry in _page_comments(page)}
-        button = page.locator(SELECTORS["comment_submit"])
+        wrap = _reply_wrap(scope, comment_id)
+        if wrap is None:
+            raise CommentError("comment_control_missing", SELECTORS["comment_submit"])
+        button = wrap.locator(SELECTORS["comment_submit"])
         if button.count() == 0:
             raise CommentError("comment_control_missing", SELECTORS["comment_submit"])
         clicked = True
