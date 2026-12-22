@@ -301,7 +301,11 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    placeholder-only paragraphs); build the ordered sequence from
    `.se-content > .se-component` excluding `.se-documentTitle`, mapping
    `se-text` (non-empty only), `se-sectionTitle`→heading, `se-quotation`,
-   `se-image`, `se-table`, `se-horizontalLine`→divider. Compare title, sequence,
+   `se-image`, `se-table`, `se-horizontalLine`→divider. Consecutive text
+   blocks are one text component in real SmartEditor, and the expected
+   sequence collapses contiguous text runs (compare applies the same
+   collapse; the stored observed sequence stays one entry per component).
+   Compare title, sequence,
    paragraphs (whitespace-normalized, zero-width dropped), headings, image
    count/order, quotation text/source/style and table cells. A sequence
    difference refuses `sequence_mismatch`; any mismatch closes the tab without

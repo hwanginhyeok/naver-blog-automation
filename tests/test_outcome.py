@@ -5,6 +5,7 @@ from pathlib import Path
 
 from naver_blog_automation.models import PublishAttempt
 from naver_blog_automation.outcome import parse_post_html, verify_outcome
+from naver_blog_automation.publish import compare_readback, expected_readback
 
 
 def _post(visibility="public"):
@@ -299,6 +300,34 @@ def test_parse_postview_content_frame_html_fields_and_sequence():
     assert parsed["tags"] == ["태그"]
     assert parsed["visibility"] == "private"
     assert parsed["category"] == ""
+
+
+def test_one_text_component_with_two_paragraphs_compares_clean():
+    html = """<!doctype html><html><body>
+<div class="se-main-container">
+  <div class="se-component se-documentTitle">
+    <div class="se-title-text">제목</div>
+  </div>
+  <div class="se-component se-text">
+    <p class="se-text-paragraph">첫째 문단</p>
+    <p class="se-text-paragraph">둘째 문단</p>
+  </div>
+</div>
+</body></html>"""
+    parsed = parse_post_html(html)
+    assert parsed["sequence"] == ["text"]
+    assert parsed["paragraphs"] == ["첫째 문단", "둘째 문단"]
+    expected = expected_readback(
+        {
+            "title": "제목",
+            "visibility": "",
+            "blocks": [
+                {"type": "text", "text": "첫째 문단"},
+                {"type": "text", "text": "둘째 문단"},
+            ],
+        }
+    )
+    assert compare_readback(expected, parsed) == []
 
 
 def test_parse_postview_frame_without_private_marker_keeps_visibility_empty():

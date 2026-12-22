@@ -235,6 +235,37 @@ def test_compare_readback_sequence_visibility_and_category():
     assert "visibility_mismatch" in compare_readback(expected, missing_visibility)
 
 
+def test_consecutive_text_blocks_collapse_to_one_sequence_entry():
+    post = _post(
+        blocks=[
+            {"type": "text", "text": "첫째  문단"},
+            {"type": "text", "text": "둘째 문단"},
+        ]
+    )
+    expected = expected_readback(post)
+    assert expected["sequence"] == ["text"]
+    assert expected["paragraphs"] == ["첫째 문단", "둘째 문단"]
+    observed = dict(expected)
+    observed["sequence"] = ["text"]
+    assert compare_readback(expected, observed) == []
+    component_observed = dict(expected)
+    component_observed["sequence"] = ["text", "text"]
+    assert compare_readback(expected, component_observed) == []
+
+    mixed = expected_readback(
+        _post(
+            blocks=[
+                {"type": "text", "text": "하나"},
+                {"type": "text", "text": "둘"},
+                {"type": "heading", "text": "소제목"},
+                {"type": "text", "text": "셋"},
+            ]
+        )
+    )
+    assert mixed["sequence"] == ["text", "heading", "text"]
+    assert mixed["paragraphs"] == ["하나", "둘", "셋"]
+
+
 def test_selectors_use_real_editor_anchors_without_stale_ones():
     from naver_blog_automation.browser import SELECTORS
 
