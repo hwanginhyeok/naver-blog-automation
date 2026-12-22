@@ -310,6 +310,7 @@ def test_selectors_use_real_editor_anchors_without_stale_ones():
         'div[data-name="insert-horizontal-line"] '
         "button.se-insert-horizontal-line-default-toolbar-button"
     )
+    assert SELECTORS["canvas_bottom_button"] == ".se-canvas-bottom-button"
     assert SELECTORS["table_cell"] == "td.se-cell"
     assert SELECTORS["table_column_select"].endswith(".se-cell-select-button")
     assert SELECTORS["table_column_add"].endswith(".se-cell-add-button")

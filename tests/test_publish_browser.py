@@ -278,6 +278,61 @@ def test_heading_between_texts_readback(page):
     assert page.locator(".se-component.se-sectionTitle").count() == 1
 
 
+def test_mixed_post_keeps_block_order(page, tmp_path):
+    image = tmp_path / "cover.png"
+    image.write_bytes(PNG_1X1)
+    post = _post(
+        blocks=[
+            {"type": "text", "text": "첫 문단"},
+            {"type": "heading", "text": "소제목"},
+            {"type": "text", "text": "둘째 문단"},
+            {
+                "type": "quotation",
+                "style": "line",
+                "text": "줄 인용",
+                "source": "출처 기관",
+            },
+            {"type": "divider"},
+            {"type": "table", "rows": [["가", "나"], ["다", "라"], ["마", "바"]]},
+            {"type": "text", "text": "표 다음"},
+            {"type": "image", "path": str(image), "caption": "표지 캡션"},
+            {"type": "quotation", "style": "corner", "text": "코너 인용"},
+            {"type": "text", "text": "마지막 문단"},
+        ]
+    )
+    _goto(page)
+    compose_in_editor(page, post, delay_ms=10)
+    observed = editor_readback(page)
+    assert (
+        compare_readback(
+            content_readback(expected_readback(post)),
+            content_readback(observed),
+            include_layer=False,
+        )
+        == []
+    )
+    assert observed["sequence"] == [
+        "text",
+        "heading",
+        "text",
+        "quotation",
+        "divider",
+        "table",
+        "text",
+        "image",
+        "quotation",
+        "text",
+    ]
+    assert observed["paragraphs"] == ["첫 문단", "둘째 문단", "표 다음", "마지막 문단"]
+    assert observed["headings"] == ["소제목"]
+    assert observed["quotations"] == [
+        {"style": "line", "text": "줄 인용", "source": "출처 기관"},
+        {"style": "corner", "text": "코너 인용", "source": ""},
+    ]
+    assert observed["tables"] == [[["가", "나"], ["다", "라"], ["마", "바"]]]
+    assert observed["images"] == ["cover.png"]
+
+
 def test_compose_all_block_kinds_readback(page, tmp_path):
     image = tmp_path / "cover.png"
     image.write_bytes(PNG_1X1)
