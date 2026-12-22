@@ -123,7 +123,14 @@ def test_compose_and_readback_success(page, tmp_path):
         "table",
         "divider",
     ]
-    assert expected_readback(post)["sequence"] == observed["sequence"]
+    assert expected_readback(post)["sequence"] == [
+        "text",
+        "heading",
+        "quotation",
+        "image",
+        "table",
+        "divider",
+    ]
     assert observed["paragraphs"] == [
         "첫 번째 문단입니다.",
         "😀 이모지로 시작하는 문단",

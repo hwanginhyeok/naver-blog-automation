@@ -139,6 +139,16 @@ def validate_post_for_publish(post: dict) -> None:
                 raise PublishError("table_too_many_columns", str(columns))
 
 
+def _collapse_text_runs(sequence: list[str]) -> list[str]:
+    # Real SmartEditor keeps consecutive text paragraphs in one se-text component.
+    collapsed: list[str] = []
+    for item in sequence:
+        if item == "text" and collapsed and collapsed[-1] == "text":
+            continue
+        collapsed.append(item)
+    return collapsed
+
+
 def expected_readback(post: dict) -> dict:
     blocks = post.get("blocks", []) if isinstance(post, dict) else []
     sequence: list[str] = []
@@ -178,7 +188,7 @@ def expected_readback(post: dict) -> dict:
             )
     return {
         "title": normalize_text(post.get("title", "")),
-        "sequence": sequence,
+        "sequence": _collapse_text_runs(sequence),
         "paragraphs": paragraphs,
         "headings": headings,
         "images": images,
@@ -203,8 +213,12 @@ def compare_readback(
     ):
         problems.append("title_mismatch")
 
-    exp_sequence = [str(item) for item in field(expected, "sequence", [])]
-    obs_sequence = [str(item) for item in field(observed, "sequence", [])]
+    exp_sequence = _collapse_text_runs(
+        [str(item) for item in field(expected, "sequence", [])]
+    )
+    obs_sequence = _collapse_text_runs(
+        [str(item) for item in field(observed, "sequence", [])]
+    )
     if exp_sequence != obs_sequence:
         problems.append(
             "sequence_mismatch:"
