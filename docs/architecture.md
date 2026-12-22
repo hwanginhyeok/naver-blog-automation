@@ -357,6 +357,8 @@ After a publish attempt, read the post URL:
   and map `se-horizontalLine` → divider. Detect private visibility only from a
   visible short element with exact text `비공개` outside `.se-main-container`;
   absence leaves visibility empty (mismatch, not inferred private).
+  Real PostView tags live outside the content container and are read from the
+  outer page / whole document.
 - no session available for a non-public post → `unverified`, never `failed`.
 - Observed visibility and category are never backfilled from expected values.
   A missing or different observation is a mismatch (`visibility_mismatch`,

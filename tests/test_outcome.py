@@ -442,3 +442,66 @@ def test_read_via_driver_selects_frame_with_content_container():
     parsed = _read_via_driver(page, None)
     assert parsed["title"] == "제목"
     assert parsed["paragraphs"] == ["문단 하나"]
+    assert parsed["tags"] == []
+
+
+POSTVIEW_OUTER_TAG_HTML = """<!doctype html><html><body>
+<a class="item pcol2 itemTagfont _setTop" href="/PostListByTagName.naver?blogId=example&amp;logType=mylog&amp;tagName=%EC%98%88%EC%8B%9C%ED%83%9C%EA%B7%B8">#예시태그</a>
+<a class="itemTagfont" href="/PostListByTagName.naver?blogId=example&amp;tagName=dup">#예시태그</a>
+<div class="se-main-container">
+  <div class="se-component se-documentTitle">
+    <div class="se-title-text">제목</div>
+  </div>
+  <div class="se-component se-text">
+    <p class="se-text-paragraph">문단</p>
+  </div>
+</div>
+</body></html>"""
+
+
+def test_parse_postview_tag_outside_container_compares_clean():
+    parsed = parse_post_html(POSTVIEW_OUTER_TAG_HTML)
+    assert parsed["tags"] == ["예시태그"]
+    assert parse_post_html('<a class="itemTagfont" href="/blog">#예시태그</a>')["tags"] == [
+        "예시태그"
+    ]
+    assert parse_post_html(
+        '<a href="/PostListByTagName.naver?blogId=example&tagName=x">#예시태그</a>'
+    )["tags"] == ["예시태그"]
+    assert parse_post_html('<div class="se-main-container"><p>문단</p></div>')["tags"] == []
+    expected = expected_readback(
+        {
+            "title": "제목",
+            "visibility": "",
+            "category": "",
+            "tags": ["예시태그"],
+            "blocks": [{"type": "text", "text": "문단"}],
+        }
+    )
+    assert compare_readback(expected, parsed) == []
+
+
+def test_read_via_driver_falls_back_to_outer_page_tags():
+    from naver_blog_automation.outcome import _read_via_driver
+
+    outer = (
+        "<html><body>"
+        '<a class="item pcol2 itemTagfont _setTop" '
+        'href="/PostListByTagName.naver?blogId=example&tagName=x">#예시태그</a>'
+        "<div>shell</div></body></html>"
+    )
+    frame = (
+        "<html><body><div class=\"se-main-container\">"
+        '<div class="se-title-text">제목</div>'
+        '<p class="se-text-paragraph">문단</p>'
+        "</div></body></html>"
+    )
+    parsed = _read_via_driver(_FakePage([outer, frame]), None)
+    assert parsed["title"] == "제목"
+    assert parsed["paragraphs"] == ["문단"]
+    assert parsed["tags"] == ["예시태그"]
+    empty = _read_via_driver(
+        _FakePage(["<html><body>top page shell</body></html>", PRIVATE_FRAME_HTML]),
+        None,
+    )
+    assert empty["tags"] == []
