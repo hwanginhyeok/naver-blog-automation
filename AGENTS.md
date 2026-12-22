@@ -28,9 +28,9 @@ uv run pytest -q
 NAVER_BLOG_BROWSER_TESTS=1 uv run pytest -q   # Playwright Chromium; marker: browser
 python3 scripts/check_blocks.py               # 19/19 block parity
 uv run naver-blog selfcheck                   # offline default
-uv run naver-blog selfcheck --live            # read-only live probes
+uv run naver-blog selfcheck --live            # non-mutating live probes
 uv run naver-blog selfcheck --json            # one JSON object
-uv run naver-blog login-check                 # read-only CDP session
+uv run naver-blog login-check                 # non-mutating CDP session
 uv run naver-blog login-check --json
 uv run naver-blog doctor
 ```
@@ -41,13 +41,13 @@ uv run naver-blog doctor
 
 - Default is offline and hermetic. It checks every block with a temp state: collectors, topics, content, verify, media, gate, compose, publish (pure selectors and guards only), outcome, persona, comments, exposure (parser only), growth, engagement, state, schedule, notify, ops, and cli. It also prints an `info` row for Place review (`review_place`). That row is research-only and is not a failure.
 - A fresh clone with no config file and no API key must be able to run the offline check. No network, no CDP, no LLM.
-- `--live` adds read-only probes: config and state directory, loopback CDP reachability, target blog match, login session state. It never clicks, types, publishes, writes state, or logs in. Offline skips do not fail the command. A live failure does.
+- `--live` adds diagnostic probes: config and state directory, loopback CDP reachability, editor-ready anchor, target blog match, login session state. On its own tab it loads the blog editor URL once (a normal GET, no clicks/typing/publish/state writes), waits for a visible SmartEditor anchor, and only then reports target/login. `target matched` means the configured blog id matches the page URL/DOM, not proof of edit permission; the page itself may keep its own autosave state. It never logs in. Offline skips do not fail the command. A live failure does.
 - `--json` prints one object: `{"version", "live", "ok", "checks": [{"block", "name", "status", "detail"}]}`. `status` is `ok`, `fail`, `skip`, or `info`. Human output is symbols plus a summary.
 - Exit 0 only when `ok` is true.
 
 ### `login-check`
 
-Read-only session check over CDP. A loopback endpoint is required. The command checks target blog match and `login_state`. It never fills the login form and never asks for or stores credentials.
+Non-mutating session check over CDP. A loopback endpoint is required. On its own tab it loads the blog editor URL once (normal GET), waits for a visible editor anchor, then checks target blog match and `login_state`; editor timeout returns state `error` with `editor_ready_timeout`. It performs no clicks, typing, publish, or state writes, never fills the login form, and never asks for or stores credentials.
 
 - Human: `logged_in <blog_id>`, `needs_login <blog_id>`, or `error: <reason>`.
 - `--json`: `{"ok", "state", "blog_id", "detail"}` with `state` of `logged_in`, `needs_login`, or `error`.
@@ -113,7 +113,7 @@ Cross-cutting support code: `config.py` (load and precedence), `models.py` (sche
 1. Offline first: `uv run pytest -q`, `uv run ruff check .`, `python3 scripts/check_blocks.py`, `uv run naver-blog selfcheck` (and `--json`).
 2. Live checks only on the operator's own blog, from the operator's machine, never from a worker session: `selfcheck --live`, `login-check`, then `publish <post_id> --rehearse` before `publish`. Leave visibility private. Delete the test post when the check is done. Do not rehearse repeatedly while an unsaved draft is open.
 3. A worker does not run live CDP, does not publish, and does not post comments against Naver.
-4. Live results on record: 2026-12-21 private title-and-text publish + verify, and 2026-12-22 on an Oracle Cloud A1 server (`selfcheck --live`, `login-check`, private two-paragraph text publish + verify after two real-editor fixes, read-only exposure rank). Public publishing, non-text editor blocks (heading/quotation/table/divider/image controls are mock-only and fail closed), live comment DOM, and live growth/persona LLM calls have no live result. See docs/live-demo.md. Do not document a newer live pass unless a recorded run exists.
+4. Live results on record: 2026-12-21 private title-and-text publish + verify, and 2026-12-22 on an Oracle Cloud A1 server (`selfcheck --live` including editor-ready gate, `login-check`, private two-paragraph text publish + verify after two real-editor fixes, read-only exposure rank). Public publishing, non-text editor blocks (heading/quotation/table/divider/image controls are mock-only and fail closed), live comment DOM, and live growth/persona LLM calls have no live result. See docs/live-demo.md. Do not document a newer live pass unless a recorded run exists.
 
 ## State, config, secrets
 

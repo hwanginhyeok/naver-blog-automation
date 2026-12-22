@@ -18,8 +18,8 @@
 | 단계 | command | 결과 |
 | --- | --- | --- |
 | 오프라인 자기점검 | `naver-blog selfcheck` | `ok=19 fail=0 skip=4 info=1`, exit 0 (설정·키 삭제 전 임시 상태에서도 동일) |
-| 로그인 세션 점검 | `naver-blog login-check --json` | `{"ok": true, "state": "logged_in", ...}`, exit 0 |
-| 서버 라이브 자기점검 | `naver-blog selfcheck --live` | `ok=26 fail=0 skip=0 info=1`, exit 0 (CDP 도달·대상 블로그 일치·로그인·설정·상태 파일) |
+| 로그인 세션 점검 | `naver-blog login-check --json` | `{"ok": true, "state": "logged_in", ...}`, exit 0 (직접 연 탭에서 편집기 앵커가 뜬 뒤 보고) |
+| 서버 라이브 자기점검 | `naver-blog selfcheck --live` | `ok=26 fail=0 skip=0 info=1`, exit 0 (CDP 도달·대상 블로그 일치·로그인·설정·상태 파일). 리뷰 뒤 편집기 준비 확인(`publish.editor_ready`)을 더한 재실행은 API 키를 뺀 환경에서 `ok=26 fail=0 skip=1 info=1`, `login-check`도 `logged_in` 재확인 |
 | 수집·선별 | `collect`, `rank --date 2026-12-22` | `fetched=3 inserted=3 errors=0`, `eligible=3` |
 | 초안·검증 | `draft --date 2026-12-22`, `check <post_id>` | 다중 블록(텍스트·구분선·소제목·인용·표) 한국어 초안 생성, `passed` |
 | 다중 블록 리허설 | `publish <post_id> --rehearse` | `error: editor_control_missing:[data-mock-control="divider"]` — 실제 SmartEditor의 소제목·인용·표·구분선·이미지 도구 선택자는 아직 mock 전용임을 확인. fail-closed로 중단. |
