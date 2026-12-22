@@ -2,18 +2,18 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <title>Mock Naver Blog Comment Page</title>
+  <title>Mock Naver PostView Comment Page</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: #fff; color: #111; }
-    ul { list-style: none; padding: 0; }
-    li.comment { border-bottom: 1px solid #eee; padding: 8px 0; }
-    [data-role="comment-author"] { font-weight: 700; margin-right: 6px; }
-    .comment-form { border: 1px solid #ccc; padding: 8px; margin-top: 12px; }
-    [data-role="comment-input"] { border: 1px solid #aaa; min-height: 44px; padding: 6px; margin: 6px 0; }
-    .se-placeholder { color: #888; font-size: 13px; }
-    [data-role="comment-error"] { color: #a00; margin-top: 8px; }
-    [data-role="comment-login-required"] { color: #a00; margin-top: 8px; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li.u_cbox_comment { border-bottom: 1px solid #eee; padding: 8px 0; }
+    a.u_cbox_name { font-weight: 700; margin-right: 6px; color: inherit; text-decoration: none; }
+    .u_cbox_write_wrap { border: 1px solid #ccc; padding: 8px; margin-top: 12px; }
+    div.u_cbox_text { border: 1px solid #aaa; min-height: 44px; padding: 6px; margin: 6px 0; }
+    .u_cbox_guide { color: #888; font-size: 13px; }
+    [data-comment-error] { color: #a00; margin-top: 8px; }
     .login-form { border: 2px solid #a00; padding: 10px; margin-bottom: 10px; }
+    a.btn_comment { display: inline-block; margin-bottom: 12px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -21,35 +21,72 @@
   <div id="login-host"></div>
   <article class="post">
     <h1 data-post-title>예시 게시글</h1>
-    <ul data-role="comment-list">
-      <li class="comment" data-comment-id="c-100">
-        <span data-role="comment-author">독자A</span>
-        <span data-role="comment-text">질문입니다. 어떻게 하나요?</span>
-        <button type="button" data-role="comment-reply">답글</button>
-      </li>
-      <li class="comment" data-comment-id="c-101">
-        <span data-role="comment-author">독자B</span>
-        <span data-role="comment-text">좋은 정보 감사합니다!</span>
-        <button type="button" data-role="comment-reply">답글</button>
-      </li>
-      <li class="comment" data-comment-id="c-102">
-        <span data-role="comment-author">광고봇</span>
-        <span data-role="comment-text">무료 상담 https://spam.example.com</span>
-        <button type="button" data-role="comment-reply">답글</button>
-      </li>
-    </ul>
-
-    <ul data-role="comment-posted-list"></ul>
-
-    <div class="comment-form" data-role="comment-form" hidden>
-      <div data-role="comment-reply-target"></div>
-      <div data-role="comment-hint" class="se-placeholder">댓글을 입력하세요</div>
-      <div data-role="comment-input" class="se-text-paragraph" contenteditable="true"></div>
-      <button type="button" data-role="comment-submit" disabled>등록</button>
-    </div>
-    <div data-role="comment-login-required" hidden>로그인이 필요합니다</div>
-    <div data-role="comment-error" data-comment-error="" hidden></div>
+    <a class="btn_comment _floating_bottom_btn_comment" href="#comments">댓글</a>
+    <div id="naverComment_201_1_ct" hidden></div>
+    <div data-comment-error="" hidden></div>
   </article>
+
+  <template id="comment-template">
+    <div class="se-main-container">
+      <ul class="u_cbox_list">
+        <li class="u_cbox_comment __comment_100" data-info="commentNo:'100'">
+          <div class="u_cbox_comment_box">
+            <a class="u_cbox_name" href="#"><span class="u_cbox_nick">독자A</span></a>
+            <span class="u_cbox_contents">질문입니다. 어떻게 하나요?</span>
+            <a class="u_cbox_btn_reply __commentNo-100" href="#">답글</a>
+          </div>
+          <ul class="u_cbox_list">
+            <li class="u_cbox_comment __comment_150" data-info="commentNo:'150'">
+              <div class="u_cbox_comment_box">
+                <a class="u_cbox_name" href="#"><span class="u_cbox_nick">답글러</span></a>
+                <span class="u_cbox_contents">이미 달린 답글입니다.</span>
+                <a class="u_cbox_btn_reply __commentNo-150" href="#">답글</a>
+              </div>
+            </li>
+          </ul>
+        </li>
+        <li class="u_cbox_comment __comment_101" data-info="commentNo:'101'">
+          <div class="u_cbox_comment_box">
+            <a class="u_cbox_name" href="#"><span class="u_cbox_nick">독자B</span></a>
+            <span class="u_cbox_contents">좋은 정보 감사합니다!</span>
+            <a class="u_cbox_btn_reply __commentNo-101" href="#">답글</a>
+          </div>
+        </li>
+        <li class="u_cbox_comment __comment_102" data-info="commentNo:'102'">
+          <div class="u_cbox_comment_box">
+            <a class="u_cbox_name" href="#"><span class="u_cbox_nick">광고봇</span></a>
+            <span class="u_cbox_contents">무료 상담 https://spam.example.com</span>
+            <a class="u_cbox_btn_reply __commentNo-102" href="#">답글</a>
+          </div>
+        </li>
+      </ul>
+      <div class="u_cbox_write_wrap">
+        <div class="u_cbox_guide">댓글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__write_textarea" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload" disabled>등록</button>
+      </div>
+      <div class="u_cbox_write_wrap" hidden>
+        <div class="u_cbox_guide">답글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__reply_textarea_100" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload">등록</button>
+      </div>
+      <div class="u_cbox_write_wrap" hidden>
+        <div class="u_cbox_guide">답글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__reply_textarea_150" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload">등록</button>
+      </div>
+      <div class="u_cbox_write_wrap" hidden>
+        <div class="u_cbox_guide">답글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__reply_textarea_101" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload">등록</button>
+      </div>
+      <div class="u_cbox_write_wrap" hidden>
+        <div class="u_cbox_guide">답글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__reply_textarea_102" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload">등록</button>
+      </div>
+    </div>
+  </template>
 
   <script>
   (function () {
@@ -59,61 +96,36 @@
       insertTextCalls: 0,
       submitCalls: 0,
       submitClicks: 0,
-      enterSubmitAttempts: 0,
+      openClicks: 0,
       replyTarget: null,
       posted: [],
       postedTargets: []
     };
     window.__mock = mock;
+    var loggedOut = params.get("login_required") === "1" || params.get("logged_out") === "1";
+    var boundTarget = null;
+    var host = document.getElementById("naverComment_201_1_ct");
+    var errorBox = document.querySelector("[data-comment-error]");
+
     function syncMock() {
       document.body.dataset.insertTextCalls = String(mock.insertTextCalls);
       document.body.dataset.submitClicks = String(mock.submitClicks);
       document.body.dataset.submitCalls = String(mock.submitCalls);
+      document.body.dataset.openClicks = String(mock.openClicks);
       document.body.dataset.replyTarget = mock.replyTarget || "";
     }
     syncMock();
 
-    var form = document.querySelector('[data-role="comment-form"]');
-    var box = document.querySelector('[data-role="comment-input"]');
-    var hint = document.querySelector('[data-role="comment-hint"]');
-    var targetLabel = document.querySelector('[data-role="comment-reply-target"]');
-    var button = document.querySelector('[data-role="comment-submit"]');
-    var errorBox = document.querySelector('[data-role="comment-error"]');
-    var postedList = document.querySelector('[data-role="comment-posted-list"]');
-    var loginFeedback = document.querySelector('[data-role="comment-login-required"]');
-    var loggedOut = params.get("login_required") === "1" || params.get("logged_out") === "1";
-    var boundTarget = null;
-
-    function boxText() {
-      return String(box.innerText || "").replace(/\u200b/g, "").trim();
+    function replyIdOf(field) {
+      var marker = "__reply_textarea_";
+      var at = String(field.id || "").indexOf(marker);
+      if (at < 0) { return ""; }
+      return field.id.slice(at + marker.length);
     }
 
-    function syncState() {
-      var hasText = boxText().length > 0;
-      hint.hidden = hasText;
-      if (!loggedOut) {
-        button.disabled = !(hasText && !!boundTarget);
-      } else {
-        button.disabled = false;
-      }
+    function boxText(el) {
+      return String(el.innerText || "").replace(/\u200b/g, "").trim();
     }
-
-    Array.prototype.forEach.call(
-      document.querySelectorAll('[data-role="comment-reply"]'),
-      function (replyButton) {
-        replyButton.addEventListener("click", function () {
-          var comment = replyButton.closest("[data-comment-id]");
-          if (!comment) { return; }
-          boundTarget = comment.dataset.commentId;
-          mock.replyTarget = boundTarget;
-          syncMock();
-          form.dataset.replyTo = boundTarget;
-          form.hidden = false;
-          targetLabel.textContent = "답글 대상: " + boundTarget;
-          syncState();
-        });
-      }
-    );
 
     function focusEnd(el) {
       el.focus();
@@ -150,7 +162,6 @@
       }
     }
 
-    // insertText quirks: \n dropped, leading emoji truncates to the emoji run.
     document.addEventListener("beforeinput", function (event) {
       var target = event.target;
       if (!target || !target.isContentEditable) { return; }
@@ -158,96 +169,139 @@
       event.preventDefault();
       mock.insertTextCalls += 1;
       syncMock();
-      var text = String(event.data || "");
-      text = text.replace(/[\r\n]+/g, "");
+      var text = String(event.data || "").replace(/[\r\n]+/g, "");
       var emoji = isEmojiStart(text);
       if (emoji && text.length > emoji.length) {
         text = emoji;
       }
-      if (!text) { syncState(); return; }
+      if (!text) { return; }
       insertAtCaret(target, text);
-      syncState();
     });
 
-    function submitComment() {
+    function showError(code, message) {
+      errorBox.hidden = false;
+      errorBox.setAttribute("data-comment-error", code);
+      errorBox.textContent = message;
+    }
+
+    function findItem(id) {
+      var nodes = host.querySelectorAll("li.u_cbox_comment");
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].classList.contains("__comment_" + id)) { return nodes[i]; }
+      }
+      return null;
+    }
+
+    function showReply(id) {
+      boundTarget = id;
+      mock.replyTarget = id;
+      syncMock();
+      var wraps = host.querySelectorAll(".u_cbox_write_wrap");
+      for (var i = 0; i < wraps.length; i++) {
+        var field = wraps[i].querySelector("div.u_cbox_text");
+        if (!field || replyIdOf(field) === "") { continue; }
+        wraps[i].hidden = replyIdOf(field) !== id;
+      }
+    }
+
+    function submitReply(wrap, field) {
       mock.submitCalls += 1;
       mock.submitClicks += 1;
       syncMock();
-      var text = boxText();
-      if (!text) { return; }
-      if (!boundTarget) {
-        errorBox.hidden = false;
-        errorBox.dataset.commentError = "reply_target_not_bound";
-        errorBox.textContent = "답글 대상 댓글을 먼저 선택하세요";
+      var text = boxText(field);
+      if (!text || !boundTarget) {
+        showError("reply_target_not_bound", "답글 대상 댓글을 먼저 선택하세요");
         return;
       }
       if (loggedOut) {
-        loginFeedback.hidden = false;
-        errorBox.hidden = false;
-        errorBox.dataset.commentError = "login_required";
-        errorBox.textContent = "로그인이 필요합니다";
+        showError("login_required", "로그인이 필요합니다");
         return;
       }
       if (params.get("fail_after_submit") === "1") {
-        errorBox.hidden = false;
-        errorBox.dataset.commentError = "simulated failure after submit";
-        errorBox.textContent = "simulated failure after submit";
+        showError("simulated failure after submit", "simulated failure after submit");
         return;
       }
       if (params.get("no_post") === "1") {
-        box.textContent = "";
-        syncState();
-        focusEnd(box);
+        field.textContent = "";
+        focusEnd(field);
         return;
       }
+      var newId = String(9000 + mock.posted.length + 1);
       var item = document.createElement("li");
-      item.className = "comment";
-      item.dataset.commentId = "posted-" + (mock.posted.length + 1);
-      item.dataset.role = "comment-posted";
-      item.dataset.replyTo = boundTarget;
-      var author = document.createElement("span");
-      author.dataset.role = "comment-author";
+      item.className = "u_cbox_comment __comment_" + newId;
+      item.setAttribute("data-info", "commentNo:'" + newId + "'");
+      var box = document.createElement("div");
+      box.className = "u_cbox_comment_box";
+      var author = document.createElement("a");
+      author.className = "u_cbox_name";
       author.textContent = "나";
       var span = document.createElement("span");
-      span.dataset.role = "comment-posted-text";
+      span.className = "u_cbox_contents";
       span.textContent = text;
-      item.appendChild(author);
-      item.appendChild(span);
-      postedList.appendChild(item);
+      box.appendChild(author);
+      box.appendChild(span);
+      item.appendChild(box);
+      var parent = findItem(boundTarget);
+      var list = parent ? parent.querySelector(":scope > ul.u_cbox_list") : null;
+      if (!list && parent) {
+        list = document.createElement("ul");
+        list.className = "u_cbox_list";
+        parent.appendChild(list);
+      }
+      (list || host.querySelector("ul.u_cbox_list")).appendChild(item);
       mock.posted.push(text);
       mock.postedTargets.push(boundTarget);
       document.body.dataset.posted = JSON.stringify(mock.posted);
       document.body.dataset.postedTargets = JSON.stringify(mock.postedTargets);
-      box.textContent = "";
-      syncState();
-      focusEnd(box);
+      field.textContent = "";
+      focusEnd(field);
     }
 
-    button.addEventListener("click", function () {
-      if (button.disabled) { return; }
-      submitComment();
-    });
-
-    document.addEventListener("keydown", function (event) {
-      var target = event.target;
-      if (!target || !target.isContentEditable) { return; }
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        mock.enterSubmitAttempts += 1;
-        if (boxText().length > 0 && boundTarget) {
-          submitComment();
+    function bind(root) {
+      Array.prototype.forEach.call(root.querySelectorAll("a.u_cbox_btn_reply"), function (btn) {
+        btn.addEventListener("click", function (event) {
+          event.preventDefault();
+          var li = btn.closest("li.u_cbox_comment");
+          if (!li) { return; }
+          var matched = String(li.className).match(/__comment_(\d+)/);
+          if (!matched) { return; }
+          showReply(matched[1]);
+        });
+      });
+      Array.prototype.forEach.call(
+        root.querySelectorAll(".u_cbox_write_wrap button.u_cbox_btn_upload"),
+        function (button) {
+          var wrap = button.closest(".u_cbox_write_wrap");
+          var field = wrap.querySelector("div.u_cbox_text");
+          if (!field || replyIdOf(field) === "") { return; }
+          button.addEventListener("click", function () {
+            if (button.disabled) { return; }
+            submitReply(wrap, field);
+          });
         }
+      );
+    }
+
+    function reveal() {
+      mock.openClicks += 1;
+      syncMock();
+      if (host.dataset.ready !== "1") {
+        host.appendChild(document.getElementById("comment-template").content.cloneNode(true));
+        host.dataset.ready = "1";
+        bind(host);
       }
+      host.hidden = false;
+    }
+
+    document.querySelector("a.btn_comment").addEventListener("click", function (event) {
+      event.preventDefault();
+      reveal();
     });
 
     if (loggedOut) {
-      var host = document.getElementById("login-host");
-      host.innerHTML = '<form class="login-form" action="/login"><label>비밀번호 <input type="password" name="pw"></label></form>';
-      loginFeedback.hidden = false;
+      var loginHost = document.getElementById("login-host");
+      loginHost.innerHTML = '<form class="login-form" action="/login"><label>비밀번호 <input type="password" name="pw"></label></form>';
     }
-
-    syncState();
-    if (!loggedOut) { focusEnd(box); }
   })();
   </script>
 </body>

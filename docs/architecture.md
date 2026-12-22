@@ -605,8 +605,16 @@ engagement action `planned` | `done` | `skipped`.
 ### Comments contract
 
 - `import_comments(state, items)` accepts `{comment_id, post_url, author, text, post_id?}`; dedupe by
-  `(post_url, comment_id)`. `collect_comments(page, post_url)` is best-effort DOM read (selectors in
-  `browser.SELECTORS`, mock-tested); no network, no click.
+  `(post_url, comment_id)`. `collect_comments(page, post_url)` reads the PostView comment list.
+  `_post_scope(page)` uses the nested frame whose URL contains `PostView.naver`, or whose document
+  has `.se-main-container` / `.u_cbox` (bounded wait on a `blog.naver.com` shell, then the page
+  itself for a flat mock). `_open_comments(scope)` clicks `a.btn_comment` only when no
+  `li.u_cbox_comment` is present (JS click if that anchor's Playwright click fails) and waits until
+  a comment item or `.u_cbox_write_wrap` appears. It never clicks reply or submit. Each item id
+  comes from the class `__comment_<digits>` or `data-info` `commentNo:'<digits>'`. Author and text
+  come from that item's own `.u_cbox_comment_box` (`a.u_cbox_name`, `span.u_cbox_contents`), so a
+  nested reply is a separate item. Returns `{comment_id, post_url, author, text}` with duplicate
+  ids dropped. A missing list returns `[]`.
 - `classify_comment(text)`: `question` | `praise` | `spam` | `other`; spam (URLs, repeated ads/phone,
   promo patterns) is never drafted by default.
 - `draft_reply(comment, post_title, persona=None, llm, cfg)` → `strip_markup` (HTML/markdown/#,
@@ -618,23 +626,25 @@ engagement action `planned` | `done` | `skipped`.
 - `post_reply(page, draft, approval, cfg, state)` mirrors `publish`: loopback CDP only, prior
   attempts guard **per target comment** `(post_url, comment_id)`, `comments.lock`
   (`comment_lock_busy`), **select the target comment first** (`select_reply_target(page,
-  comment_id)`: click that comment's reply control / place the reply form under it; missing target
-  refuses `comment_target_not_found` before typing), compose into the reply field with the
-  SmartEditor typing quirks (wait delay after insertText, leading emoji as its own run), editor
-  readback compare (`comment_readback_mismatch`) including the reply target id, record the existing
-  comment ids BEFORE submit, click submit once, then wait for a NEW comment entry (new comment id,
-  exact normalized text, optional author/target) — never a substring hit on an existing comment;
-  store `posted_comment_id` on the attempt. Any failure after submit → `unknown` with no new id,
-  no auto-retry. Caps enforced before opening the browser: `comment_daily_cap_reached`,
+  comment_id)`: open the comment panel, find `li.u_cbox_comment` whose class is `__comment_<id>`,
+  click its `a.u_cbox_btn_reply` with a JS click fallback; missing target refuses
+  `comment_target_not_found` before typing). Compose types into the visible contenteditable
+  `div.u_cbox_text` whose id contains `__reply_textarea_<id>` (same insertText delay and leading
+  emoji split as the editor). Readback uses that div's text and ignores a visible `.u_cbox_guide`
+  sibling (`comment_readback_mismatch` includes the reply target id). Record existing comment ids
+  BEFORE submit, click that wrap's `button.u_cbox_btn_upload` once, then wait for a NEW
+  `li.u_cbox_comment` whose id was not in the snapshot and whose `.u_cbox_contents` text matches.
+  A substring hit on an existing comment is not success. Store `posted_comment_id` on the attempt.
+  Any failure after submit → `unknown` with no new id, no auto-retry. Caps, digest, and once-only
+  rules are unchanged. Caps enforced before opening the browser: `comment_daily_cap_reached`,
   `comment_interval_not_elapsed`; the KST-day count and interval include both `posted` and
   `unknown` attempts (conservative; an uncertain submission spends the budget).
 - `rehearse_reply(page, draft)` selects the target comment, fills and reads back, saves a receipt
-  PNG/JSON, never clicks submit, clears/closes the tab. `verify_reply(driver, post_url, draft,
-  posted_comment_id=None)` requires the recorded `posted_comment_id` (from the attempt) and verifies
-  that exact comment entry's text/target/author in the logged-in comment list; without a recorded id
-  it returns `unverified` (or, if the page exposes a uniquely new id, that id must match) — a
-  substring match on pre-existing comments is never `verified`. Saves
-  `receipts/comments/<reply_id>/`.
+  PNG/JSON, never clicks submit, clears the reply field and closes the tab. `verify_reply(driver,
+  post_url, draft, posted_comment_id=None)` uses the same PostView scope and opens the comment
+  panel, then requires the recorded `posted_comment_id` and checks that entry's text. Without a
+  recorded id, or when the page is public/logged-out, it returns `unverified`. A substring match
+  on a pre-existing comment is never `verified`. Saves `receipts/comments/<reply_id>/`.
 - CLI: `comments import FILE`, `comments collect --post-url URL [--dry-run]`, `comments list
   [--status S]`, `comments show <reply_id>`, `comments draft [--comment-id ID | --all] [--dry-run]`,
   `comments approve <reply_id> --digest SHA`, `comments reject <reply_id> --note ...`,
@@ -689,9 +699,10 @@ engagement action `planned` | `done` | `skipped`.
   are skipped; polite default; once-only/no-retry; rehearsal never submits.
 - Engagement: planning only; a plan is not a message; no automatic visiting or commenting.
 - Exposure: read-only search fetch; no account login; conservative delay.
-- Verification status: v0.2 additions are verified against local fixtures and mock pages only
-  (`tests/fixtures/mock_comment.html`, recorded search HTML); selectors and live Naver comment
-  submission/search pages remain unverified until rehearsed on the operator's own blog.
+- Verification status: v0.2 additions are verified against local fixtures and mock pages
+  (`tests/fixtures/mock_comment.html`, recorded search HTML). Comment list and reply anchors follow
+  the 2026-12-22 PostView CBOX survey (nested frame, floating opener, `li.u_cbox_comment`). Live
+  Naver comment submission remains unverified until rehearsed on the operator's own blog.
 
 ## 13. Capability self-check and login-check
 

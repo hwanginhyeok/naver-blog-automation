@@ -8,6 +8,7 @@ import httpx
 import pytest
 from conftest import fake_chat_response
 
+import naver_blog_automation.comments as comments_mod
 from naver_blog_automation.cli import main
 from naver_blog_automation.comments import (
     CommentError,
@@ -657,3 +658,158 @@ def test_comments_cli_smoke(temp_home, capsys):
     assert "replies: 1" in out
     assert main(["comments", "reject", reply_id, "--note", "skip"]) == 0
     assert "rejected" in capsys.readouterr().out
+
+
+class _AttrNode:
+    def __init__(self, attrs: dict):
+        self.attrs = attrs
+
+    def get_attribute(self, name):
+        return self.attrs.get(name)
+
+
+class _CountLocator:
+    def __init__(self, count: int):
+        self._count = count
+
+    def count(self):
+        return self._count
+
+
+class _Frame:
+    def __init__(self, url: str, probe: int = 0):
+        self.url = url
+        self.probe = probe
+
+    def locator(self, selector):
+        return _CountLocator(self.probe)
+
+
+class _ScopePage:
+    def __init__(self, url: str, frames: list):
+        self.url = url
+        self.frames = frames
+        self.waits = 0
+
+    def locator(self, selector):
+        return _CountLocator(0)
+
+    def wait_for_timeout(self, ms):
+        self.waits += 1
+
+
+class _OpenClick:
+    def __init__(self, scope, fail_click: bool):
+        self.scope = scope
+        self.fail_click = fail_click
+
+    def click(self, timeout=None):
+        if self.fail_click:
+            raise RuntimeError("offscreen")
+        self.scope.opened = True
+        self.scope.clicks += 1
+
+    def evaluate(self, script):
+        self.scope.opened = True
+        self.scope.clicks += 1
+
+
+class _OpenLocator:
+    def __init__(self, scope, kind: str):
+        self.scope = scope
+        self.kind = kind
+
+    def count(self):
+        if self.kind == "item":
+            return 1 if self.scope.opened else 0
+        if self.kind == "open":
+            return 0 if self.scope.no_opener else 1
+        if self.kind == "wrap":
+            return 1 if self.scope.opened else 0
+        return 0
+
+    @property
+    def first(self):
+        return _OpenClick(self.scope, self.scope.fail_click)
+
+
+class _OpenScope:
+    def __init__(self, *, fail_click: bool = False, opened: bool = False, no_opener: bool = False):
+        self.fail_click = fail_click
+        self.opened = opened
+        self.no_opener = no_opener
+        self.clicks = 0
+        self.waits = 0
+
+    def locator(self, selector):
+        if "btn_comment" in selector:
+            return _OpenLocator(self, "open")
+        if "write_wrap" in selector:
+            return _OpenLocator(self, "wrap")
+        if "u_cbox_comment" in selector:
+            return _OpenLocator(self, "item")
+        return _OpenLocator(self, "other")
+
+    def wait_for_timeout(self, ms):
+        self.waits += 1
+
+
+def test_comment_id_from_class_then_data_info():
+    from_class = _AttrNode({"class": "u_cbox_comment __comment_100"})
+    assert comments_mod._comment_id_from_node(from_class) == "100"
+    from_info = _AttrNode({"class": "u_cbox_comment", "data-info": "commentNo:'42'"})
+    assert comments_mod._comment_id_from_node(from_info) == "42"
+    longer = _AttrNode({"class": "u_cbox_comment __comment_1001"})
+    assert comments_mod._comment_id_from_node(longer) == "1001"
+
+
+def test_post_scope_uses_nested_postview_frame():
+    frame = _Frame(
+        "https://blog.naver.com/PostView.naver?blogId=your-naver-blog-id&logNo=1"
+    )
+    page = _ScopePage("https://blog.naver.com/your-naver-blog-id/1", [frame])
+    assert comments_mod._post_scope(page) is frame
+    assert page.waits == 0
+
+
+def test_post_scope_matches_frame_by_cbox_probe():
+    frame = _Frame("https://example.com/frame", probe=1)
+    page = _ScopePage("https://blog.naver.com/your-naver-blog-id/1", [frame])
+    assert comments_mod._post_scope(page) is frame
+
+
+def test_post_scope_plain_page_skips_wait():
+    page = _ScopePage("file:///mock_comment.html", [])
+    assert comments_mod._post_scope(page) is page
+    assert page.waits == 0
+
+
+def test_post_scope_shell_falls_back_when_no_postview_frame(monkeypatch):
+    monkeypatch.setattr(comments_mod, "_SCOPE_WAIT_MS", 0)
+    page = _ScopePage(
+        "https://blog.naver.com/your-naver-blog-id/1",
+        [_Frame("https://example.com/ad")],
+    )
+    assert comments_mod._post_scope(page) is page
+
+
+def test_open_comments_hidden_then_visible_once():
+    scope = _OpenScope()
+    comments_mod._open_comments(scope)
+    assert scope.opened is True
+    assert scope.clicks == 1
+    comments_mod._open_comments(scope)
+    assert scope.clicks == 1
+
+
+def test_open_comments_already_visible_does_not_click():
+    scope = _OpenScope(opened=True)
+    comments_mod._open_comments(scope)
+    assert scope.clicks == 0
+
+
+def test_open_comments_js_click_when_offscreen():
+    scope = _OpenScope(fail_click=True)
+    comments_mod._open_comments(scope)
+    assert scope.opened is True
+    assert scope.clicks == 1
