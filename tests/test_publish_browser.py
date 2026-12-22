@@ -334,6 +334,8 @@ def test_table_resize_adds_column_and_drops_rows(page):
     _goto(page)
     compose_in_editor(page, post, delay_ms=10)
     observed = editor_readback(page)
+    # Column and row bars each have a size button over the select/add controls.
+    assert page.locator(".se-cell-size-controlbar-height .se-cell-size-button").count() >= 2
     assert observed["tables"] == [[["a", "b", "c", "d"]]]
     assert (
         compare_readback(

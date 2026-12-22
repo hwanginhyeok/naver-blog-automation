@@ -302,11 +302,13 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    - **Table.** `button[data-group="documentToolbar"][data-name="table"]` inserts
      a default 3×3 `.se-component.se-table table.se-table-content` with
      `tr.se-tr` / `td.se-cell`. Shrink by clicking the last extra
-     `.se-cell-controlbar-column .se-cell-select-button` (or the row bar) and
-     pressing Delete once — not Backspace; a second Delete on an empty
-     selection removes the whole table. Grow with the matching
-     `.se-cell-add-button` (the last one appends). Re-count after each click,
-     bounded. Fill `td.se-cell` in order with `keyboard.insert_text`.
+     `.se-cell-controlbar-column .se-cell-select-button` (or the row bar) with
+     a DOM `element.click()`, then Delete once — not Backspace; a second
+     Delete on an empty selection removes the whole table. A pointer click
+     times out: `.se-cell-size-button` inside `.se-cell-size-controlbar-height`
+     sits on those buttons. Grow the same way with `.se-cell-add-button` (the
+     last one appends). Re-count after each step, bounded. Fill `td.se-cell`
+     with a normal click and `keyboard.insert_text`.
    - **Image.** `button[data-group="documentToolbar"][data-name="image"]` opens
      a native file chooser (`page.expect_file_chooser`, then `set_files`).
      The new `.se-component.se-image img.se-image-resource` starts as a
