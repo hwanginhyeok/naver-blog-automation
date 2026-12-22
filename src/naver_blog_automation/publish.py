@@ -17,6 +17,11 @@ from .state import LockBusy, RunLock, State
 
 ZERO_WIDTH = ("\u200b", "\u200c", "\u200d", "\ufeff")
 QUOTATION_STYLES = ("line", "corner")
+QUOTATION_OPTION_VALUES = {"line": "quotation_line", "corner": "quotation_corner"}
+IMAGE_READY_TIMEOUT_MS = 15000
+IMAGE_INSERT_TIMEOUT_MS = 5000
+FILE_CHOOSER_TIMEOUT_MS = 5000
+DEFAULT_TABLE_SIZE = 3
 RESTORE_MARKERS = ("작성 중인 글", "이어서 작성")
 EDITOR_READY_SELECTORS = (".se-documentTitle", ".se-title-text")
 SUPPORTED_BLOCKS = ("text", "heading", "quotation", "image", "table", "divider")
@@ -603,19 +608,6 @@ def _refocus_body_paragraph(page: Any) -> None:
         area.first.click()
 
 
-def _fill_field(page: Any, locator: Any, value: str) -> None:
-    try:
-        locator.click()
-        locator.fill(value)
-    except Exception:
-        try:
-            locator.click()
-            page.keyboard.press("Control+A")
-            page.keyboard.insert_text(value)
-        except Exception as exc:
-            raise PublishError("editor_field_failed", f"{type(exc).__name__}:{exc}") from exc
-
-
 def _text_without_placeholder(node: Any) -> str:
     try:
         raw = node.evaluate(
@@ -845,6 +837,236 @@ def _confirm_publish_popup(page: Any, delay_ms: int) -> bool:
         waited += 50
 
 
+def _require_control(page: Any, selector: str):
+    locator = page.locator(selector)
+    if locator.count() == 0:
+        raise PublishError("editor_control_missing", selector)
+    return locator
+
+
+def _click_menu_option(page: Any, opener_key: str, option_selector: str, delay_ms: int) -> None:
+    opener = SELECTORS[opener_key]
+    _require_control(page, opener).first.click()
+    timeout = max(1000, min(delay_ms * 4, 3000))
+    if not _wait_visible(page, option_selector, timeout_ms=timeout):
+        raise PublishError("editor_control_missing", option_selector)
+    page.locator(option_selector).first.click()
+    page.wait_for_timeout(min(delay_ms, 100))
+
+
+def _choose_text_format(page: Any, value: str, delay_ms: int) -> None:
+    option = SELECTORS["text_format_option"].format(value=value)
+    _click_menu_option(page, "toolbar_text_format", option, delay_ms)
+
+
+def _compose_heading(page: Any, block: dict, delay_ms: int, *, is_last: bool) -> None:
+    _refocus_body_paragraph(page)
+    page.wait_for_timeout(min(delay_ms, 100))
+    _choose_text_format(page, "sectionTitle", delay_ms)
+    section = page.locator(SELECTORS["section_title"])
+    if section.count() == 0:
+        raise PublishError("editor_control_missing", SELECTORS["section_title"])
+    section.last.click()
+    _type_text(page, block["text"], delay_ms)
+    if is_last:
+        return
+    # sectionTitle stays on this paragraph; reset before Enter or the next block is a heading too.
+    _choose_text_format(page, "text", delay_ms)
+    page.locator(SELECTORS["section_title"]).last.click()
+    _finish_block(page, delay_ms)
+
+
+def _compose_quotation(page: Any, block: dict, delay_ms: int, *, is_last: bool) -> None:
+    style = block.get("style", "line")
+    option_value = QUOTATION_OPTION_VALUES[style]
+    option = SELECTORS["quotation_option"].format(value=option_value)
+    _click_menu_option(page, "toolbar_quotation", option, delay_ms)
+    quote_text = page.locator(SELECTORS["quotation_text"])
+    if quote_text.count() == 0:
+        raise PublishError("editor_control_missing", SELECTORS["quotation_text"])
+    quote_text.last.click()
+    _type_text(page, block["text"], delay_ms)
+    source = block.get("source", "")
+    if source:
+        source_loc = page.locator(SELECTORS["quotation_source"])
+        if source_loc.count() == 0:
+            raise PublishError("editor_control_missing", SELECTORS["quotation_source"])
+        source_loc.last.click()
+        _type_text(page, str(source), delay_ms)
+    if not is_last:
+        _finish_block(page, delay_ms)
+
+
+def _resolve_image_path(block: dict) -> Path:
+    image_path = Path(str(block["path"]))
+    if not image_path.is_absolute() and not image_path.exists():
+        candidate = Path.cwd() / image_path
+        if candidate.exists():
+            image_path = candidate
+    if not image_path.is_file():
+        raise PublishError("image_file_missing", str(block["path"]))
+    return image_path
+
+
+def _image_src(module: Any) -> str:
+    img = module.locator(SELECTORS["image_resource"])
+    if img.count() == 0:
+        img = module.locator("img")
+    if img.count() == 0:
+        return ""
+    return str(img.first.get_attribute("src") or "")
+
+
+def _wait_until(page: Any, predicate, timeout_ms: int, poll_ms: int = 50) -> bool:
+    waited = 0
+    while True:
+        if predicate():
+            return True
+        if waited >= timeout_ms:
+            return False
+        page.wait_for_timeout(poll_ms)
+        waited += poll_ms
+
+
+def _compose_image(page: Any, block: dict, delay_ms: int) -> None:
+    image_path = _resolve_image_path(block)
+    button = _require_control(page, SELECTORS["toolbar_image"])
+    before = page.locator(SELECTORS["image_module"]).count()
+    try:
+        with page.expect_file_chooser(timeout=FILE_CHOOSER_TIMEOUT_MS) as chooser_info:
+            button.first.click()
+        chooser_info.value.set_files(str(image_path.resolve()))
+    except PublishError:
+        raise
+    except Exception as exc:
+        raise PublishError("image_chooser_missing", f"{type(exc).__name__}:{exc}") from exc
+    inserted = _wait_until(
+        page,
+        lambda: page.locator(SELECTORS["image_module"]).count() > before,
+        IMAGE_INSERT_TIMEOUT_MS,
+    )
+    if not inserted:
+        raise PublishError("image_not_inserted", str(image_path))
+    module = page.locator(SELECTORS["image_module"]).nth(before)
+
+    def _remote() -> bool:
+        src = _image_src(module)
+        return src.startswith(("http://", "https://"))
+
+    if not _wait_until(page, _remote, IMAGE_READY_TIMEOUT_MS):
+        src = _image_src(module)
+        raise PublishError("image_not_ready", src[:120])
+    caption = str(block.get("caption") or "").strip()
+    if caption:
+        caption_loc = module.locator(SELECTORS["image_caption"])
+        if caption_loc.count() == 0:
+            raise PublishError("editor_control_missing", SELECTORS["image_caption"])
+        caption_loc.first.click()
+        _type_text(page, caption, delay_ms)
+    _refocus_body_paragraph(page)
+
+
+def _last_table(page: Any):
+    tables = page.locator(SELECTORS["table_module"])
+    if tables.count() == 0:
+        raise PublishError("editor_control_missing", SELECTORS["table_module"])
+    return tables.last
+
+
+def _table_shape(table: Any) -> tuple[int, int]:
+    rows = table.locator(SELECTORS["table_row"])
+    row_count = rows.count()
+    if row_count == 0:
+        return 0, 0
+    return row_count, rows.first.locator(SELECTORS["table_cell"]).count()
+
+
+def _delete_table_axis(page: Any, table: Any, axis: str, delay_ms: int) -> None:
+    key = "table_row_select" if axis == "row" else "table_column_select"
+    selector = SELECTORS[key]
+    buttons = table.locator(selector)
+    if buttons.count() == 0:
+        raise PublishError("editor_control_missing", selector)
+    buttons.last.click()
+    # One Delete on the selected extra row/column. Backspace is not used:
+    # a second Delete on an empty selection removes the whole table.
+    page.keyboard.press("Delete")
+    page.wait_for_timeout(min(delay_ms, 100))
+
+
+def _add_table_axis(page: Any, table: Any, axis: str, delay_ms: int) -> None:
+    key = "table_row_add" if axis == "row" else "table_column_add"
+    selector = SELECTORS[key]
+    buttons = table.locator(selector)
+    if buttons.count() == 0:
+        raise PublishError("editor_control_missing", selector)
+    buttons.last.click()
+    page.wait_for_timeout(min(delay_ms, 100))
+
+
+def _resize_table(page: Any, rows: int, cols: int, delay_ms: int):
+    limit = abs(rows - DEFAULT_TABLE_SIZE) + abs(cols - DEFAULT_TABLE_SIZE) + 2
+    steps = 0
+    while steps < limit:
+        table = _last_table(page)
+        got_rows, got_cols = _table_shape(table)
+        if (got_rows, got_cols) == (rows, cols):
+            return table
+        before = (got_rows, got_cols)
+        if got_rows > rows:
+            _delete_table_axis(page, table, "row", delay_ms)
+        elif got_cols > cols:
+            _delete_table_axis(page, table, "col", delay_ms)
+        elif got_rows < rows:
+            _add_table_axis(page, table, "row", delay_ms)
+        elif got_cols < cols:
+            _add_table_axis(page, table, "col", delay_ms)
+        else:
+            break
+        steps += 1
+        table = _last_table(page)
+        if _table_shape(table) == before:
+            break
+    table = _last_table(page)
+    got_rows, got_cols = _table_shape(table)
+    raise PublishError(
+        "table_resize_failed",
+        f"expected={rows}x{cols},observed={got_rows}x{got_cols}",
+    )
+
+
+def _compose_table(page: Any, block: dict, delay_ms: int) -> None:
+    rows = block["rows"]
+    row_count = len(rows)
+    col_count = len(rows[0])
+    _require_control(page, SELECTORS["toolbar_table"]).first.click()
+    page.wait_for_timeout(min(delay_ms, 100))
+    table = _resize_table(page, row_count, col_count, delay_ms)
+    expected_cells = row_count * col_count
+    cell_index = 0
+    for row in rows:
+        for cell in row:
+            cells = table.locator(SELECTORS["table_cell"])
+            if cells.count() < expected_cells:
+                raise PublishError(
+                    "table_cell_count_mismatch",
+                    f"expected={expected_cells},observed={cells.count()}",
+                )
+            cells.nth(cell_index).click()
+            page.keyboard.insert_text(str(cell))
+            page.wait_for_timeout(delay_ms)
+            cell_index += 1
+    _refocus_body_paragraph(page)
+
+
+def _compose_divider(page: Any, delay_ms: int) -> None:
+    _require_control(page, SELECTORS["toolbar_divider"]).first.click()
+    page.wait_for_timeout(min(delay_ms, 100))
+    if page.locator(SELECTORS["divider_module"]).count() == 0:
+        raise PublishError("editor_control_missing", SELECTORS["divider_module"])
+    _refocus_body_paragraph(page)
+
+
 def compose_in_editor(page: Any, post: dict, *, delay_ms: int = 500) -> None:
     validate_post_for_publish(post)
     _assert_no_restore_prompt(page)
@@ -875,104 +1097,15 @@ def compose_in_editor(page: Any, post: dict, *, delay_ms: int = 500) -> None:
             if not is_last:
                 _finish_block(page, delay_ms)
         elif btype == "heading":
-            heading_button = page.locator(SELECTORS["toolbar_heading"])
-            if heading_button.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["toolbar_heading"])
-            heading_button.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            section = page.locator(SELECTORS["section_title"])
-            if section.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["section_title"])
-            section.last.click()
-            _type_text(page, block["text"], delay_ms)
-            if not is_last:
-                _finish_block(page, delay_ms)
+            _compose_heading(page, block, delay_ms, is_last=is_last)
         elif btype == "quotation":
-            toggle = page.locator(SELECTORS["toolbar_quotation"])
-            if toggle.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["toolbar_quotation"])
-            toggle.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            style = block.get("style", "line")
-            style_selector = SELECTORS["quotation_style_item"].format(style=style)
-            style_item = page.locator(style_selector)
-            if style_item.count() == 0:
-                raise PublishError("editor_control_missing", style_selector)
-            style_item.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            quote_text = page.locator(SELECTORS["quotation_text"])
-            if quote_text.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["quotation_text"])
-            quote_text.last.click()
-            _type_text(page, block["text"], delay_ms)
-            if not is_last:
-                _finish_block(page, delay_ms)
-            source = block.get("source", "")
-            if source:
-                source_loc = page.locator(SELECTORS["quotation_source"])
-                if source_loc.count() == 0:
-                    raise PublishError("editor_control_missing", SELECTORS["quotation_source"])
-                _fill_field(page, source_loc.last, str(source))
+            _compose_quotation(page, block, delay_ms, is_last=is_last)
         elif btype == "image":
-            image_path = Path(str(block["path"]))
-            if not image_path.is_absolute() and not image_path.exists():
-                candidate = Path.cwd() / image_path
-                if candidate.exists():
-                    image_path = candidate
-            if not image_path.is_file():
-                raise PublishError("image_file_missing", str(block["path"]))
-            image_input = page.locator(SELECTORS["image_input"])
-            if image_input.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["image_input"])
-            before = page.locator(SELECTORS["image_module"]).count()
-            image_input.first.set_input_files(str(image_path.resolve()))
-            waited = 0
-            while page.locator(SELECTORS["image_module"]).count() <= before and waited < 5000:
-                page.wait_for_timeout(50)
-                waited += 50
-            if page.locator(SELECTORS["image_module"]).count() <= before:
-                raise PublishError("image_not_inserted", str(image_path))
+            _compose_image(page, block, delay_ms)
         elif btype == "table":
-            rows = block["rows"]
-            row_count = len(rows)
-            col_count = len(rows[0])
-            table_button = page.locator(SELECTORS["toolbar_table"])
-            if table_button.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["toolbar_table"])
-            table_button.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            size_selector = SELECTORS["table_size_item"].format(rows=row_count, cols=col_count)
-            size_item = page.locator(size_selector)
-            if size_item.count() == 0:
-                raise PublishError("editor_control_missing", size_selector)
-            size_item.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            tables = page.locator(SELECTORS["table_module"])
-            if tables.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["table_module"])
-            cells = tables.last.locator(SELECTORS["table_cell"])
-            expected_cells = row_count * col_count
-            if cells.count() < expected_cells:
-                raise PublishError(
-                    "table_cell_count_mismatch",
-                    f"expected={expected_cells},observed={cells.count()}",
-                )
-            cell_index = 0
-            for row in rows:
-                for cell in row:
-                    target = cells.nth(cell_index)
-                    target.click()
-                    page.keyboard.insert_text(str(cell))
-                    page.wait_for_timeout(min(delay_ms, 100))
-                    cell_index += 1
-            _refocus_body_paragraph(page)
+            _compose_table(page, block, delay_ms)
         elif btype == "divider":
-            divider_button = page.locator(SELECTORS["toolbar_divider"])
-            if divider_button.count() == 0:
-                raise PublishError("editor_control_missing", SELECTORS["toolbar_divider"])
-            divider_button.first.click()
-            page.wait_for_timeout(min(delay_ms, 100))
-            _refocus_body_paragraph(page)
+            _compose_divider(page, delay_ms)
 
 
 def _texts(page: Any, selector: str) -> list[str]:
@@ -1056,16 +1189,12 @@ def editor_readback(page: Any) -> dict:
     image_locator = page.locator(SELECTORS["image_module"])
     for index in range(image_locator.count()):
         module = image_locator.nth(index)
-        source = module.get_attribute("data-source") or ""
+        source = _image_src(module)
+        if source.startswith("data:"):
+            source = ""
         if not source:
-            img = module.locator("img")
-            if img.count() > 0:
-                source = (
-                    img.first.get_attribute("data-source")
-                    or img.first.get_attribute("src")
-                    or ""
-                )
-        if source:
+            source = module.get_attribute("data-source") or ""
+        if source and not source.startswith("data:"):
             images.append(Path(urlsplit(source).path or source).name)
 
     quotations: list[dict] = []
@@ -1076,12 +1205,7 @@ def editor_readback(page: Any) -> dict:
         text_loc = module.locator(SELECTORS["quotation_text"])
         text = _text_without_placeholder(text_loc.first) if text_loc.count() > 0 else ""
         source_loc = module.locator(SELECTORS["quotation_source"])
-        source = ""
-        if source_loc.count() > 0:
-            try:
-                source = normalize_text(source_loc.first.input_value())
-            except Exception:
-                source = normalize_text(source_loc.first.inner_text())
+        source = _text_without_placeholder(source_loc.first) if source_loc.count() > 0 else ""
         quotations.append({"style": style, "text": text, "source": source})
 
     tables: list[list[list[str]]] = []
@@ -1089,11 +1213,14 @@ def editor_readback(page: Any) -> dict:
     for index in range(table_locator.count()):
         module = table_locator.nth(index)
         rows: list[list[str]] = []
-        row_loc = module.locator("tr")
+        row_loc = module.locator(SELECTORS["table_row"])
         for row_index in range(row_loc.count()):
-            cell_loc = row_loc.nth(row_index).locator("td, th")
+            cell_loc = row_loc.nth(row_index).locator(SELECTORS["table_cell"])
             rows.append(
-                [normalize_text(cell_loc.nth(c).inner_text()) for c in range(cell_loc.count())]
+                [
+                    _text_without_placeholder(cell_loc.nth(cell_index))
+                    for cell_index in range(cell_loc.count())
+                ]
             )
         tables.append(rows)
 

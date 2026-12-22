@@ -23,25 +23,35 @@ SELECTORS = {
     "section_title_module": ".se-component.se-sectionTitle",
     "sequence_module": ".se-content .se-component",
     "quotation_module": ".se-component.se-quotation",
-    "quotation_text": ".se-quotation-text, .se-component.se-quotation .se-text-paragraph",
-    "quotation_source": ".se-quotation-source",
+    "quotation_text": ".se-module-text.se-quote .se-text-paragraph",
+    "quotation_source": ".se-module-text.se-cite .se-text-paragraph",
     "image_module": ".se-component.se-image",
+    "image_resource": "img.se-image-resource",
+    "image_caption": ".se-module-text.se-caption .se-text-paragraph",
     "table_module": ".se-component.se-table",
-    "table_cell": "td.se-table-cell",
+    "table_row": "tr.se-tr",
+    "table_cell": "td.se-cell",
+    "table_column_select": ".se-cell-controlbar-column .se-cell-select-button",
+    "table_row_select": ".se-cell-controlbar-row .se-cell-select-button",
+    "table_column_add": ".se-cell-controlbar-column .se-cell-add-button",
+    "table_row_add": ".se-cell-controlbar-row .se-cell-add-button",
     "divider_module": ".se-component.se-horizontalLine",
-    # Mock/unverified shape controls; live demo flow is text-only.
-    "toolbar_heading": '[data-mock-control="heading"]',
-    "toolbar_quotation": '[data-mock-control="quotation"]',
-    "quotation_toggle": '[data-mock-control="quotation"]',
-    "quotation_style_list": ".se-quotation-style-list",
-    "quotation_style_item": '.se-quotation-style-list [data-style="{style}"]',
-    "quotation_style_line": '.se-quotation-style-list [data-style="line"]',
-    "quotation_style_corner": '.se-quotation-style-list [data-style="corner"]',
-    "toolbar_image": '[data-mock-control="image"]',
-    "image_input": 'input[data-role="image-upload"]',
-    "toolbar_table": '[data-mock-control="table"]',
-    "table_size_item": '.se-table-size-list [data-rows="{rows}"][data-cols="{cols}"]',
-    "toolbar_divider": '[data-mock-control="divider"]',
+    # SmartEditor ONE toolbar (Oracle A1 Chrome 156, 2026-12-22).
+    "toolbar_text_format": (
+        'button[data-group="propertyToolbar"][data-name="text-format"]:not([data-role="option"])'
+    ),
+    "text_format_option": (
+        'button[data-group="propertyToolbar"][data-name="text-format"]'
+        '[data-role="option"][data-value="{value}"]'
+    ),
+    "toolbar_quotation": 'div[data-name="insert-quotation"] button[aria-haspopup="true"]',
+    "quotation_option": 'button[data-name="quotation"][data-role="option"][data-value="{value}"]',
+    "toolbar_image": 'button[data-group="documentToolbar"][data-name="image"]',
+    "toolbar_table": 'button[data-group="documentToolbar"][data-name="table"]',
+    "toolbar_divider": (
+        'div[data-name="insert-horizontal-line"] '
+        "button.se-insert-horizontal-line-default-toolbar-button"
+    ),
     # Top bar and publish layer anchors.
     "publish_open": '[data-click-area="tpb.publish"]',
     "publish_commit": '[data-click-area="tpb*i.publish"]',

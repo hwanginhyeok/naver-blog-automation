@@ -281,10 +281,40 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    `page.keyboard.type(title)`, wait and verify `.se-documentTitle .se-text-paragraph`.
    Body text is `.se-component.se-text` paragraphs (`.se-text-paragraph`); click
    the last body paragraph, wait, then use the existing `insertText` quirks.
-   Components use real kind classes (`se-sectionTitle`, `se-quotation` with
-   `se-l-quotation_line|_corner`, `se-image`, `se-table`, `se-horizontalLine`);
-   heading/quotation/image/table/divider paths stay for mock/shape coverage
-   (live demo path is text-only). Known typing quirks to code around:
+   Consecutive text blocks stay in that one `se-text` component (Enter adds a
+   paragraph). Non-text blocks use the real toolbar anchors:
+   - **Heading.** Open `button[data-group="propertyToolbar"][data-name="text-format"]`
+     and choose the option `[data-role="option"][data-value="sectionTitle"]`.
+     That converts the current paragraph in place to
+     `.se-component.se-sectionTitle .se-text-paragraph`; typing appends. Before
+     Enter, reset the same menu to `[data-value="text"]` or the next block is
+     also a heading.
+   - **Quotation.** Open `div[data-name="insert-quotation"] button[aria-haspopup="true"]`
+     and choose `button[data-name="quotation"][data-role="option"]`. Kit style
+     `line` maps to `quotation_line` and `corner` to `quotation_corner`
+     (module class `se-l-quotation_line` / `se-l-quotation_corner`). Quote text
+     is `.se-module-text.se-quote .se-text-paragraph`. The cite module
+     `.se-module-text.se-cite .se-text-paragraph` is present by default
+     (placeholder `출처 입력`); type it only when the block has a source.
+   - **Divider.** `div[data-name="insert-horizontal-line"] button.se-insert-horizontal-line-default-toolbar-button`
+     inserts `.se-component.se-horizontalLine` directly. There is no style field.
+   - **Table.** `button[data-group="documentToolbar"][data-name="table"]` inserts
+     a default 3×3 `.se-component.se-table table.se-table-content` with
+     `tr.se-tr` / `td.se-cell`. Shrink by clicking the last extra
+     `.se-cell-controlbar-column .se-cell-select-button` (or the row bar) and
+     pressing Delete once — not Backspace; a second Delete on an empty
+     selection removes the whole table. Grow with the matching
+     `.se-cell-add-button` (the last one appends). Re-count after each click,
+     bounded. Fill `td.se-cell` in order with `keyboard.insert_text`.
+   - **Image.** `button[data-group="documentToolbar"][data-name="image"]` opens
+     a native file chooser (`page.expect_file_chooser`, then `set_files`).
+     The new `.se-component.se-image img.se-image-resource` starts as a
+     `data:` placeholder and becomes `https://…/<filename>?type=…`. Wait up
+     to 15 s until that src is `http(s)` (`image_not_ready` on timeout). A
+     non-empty caption is typed into
+     `.se-module-text.se-caption .se-text-paragraph`. Alt is not settable and
+     is not compared. Match images by the uploaded file's basename.
+   Known typing quirks to code around:
    - `insertText` followed immediately by Enter can lose the paragraph tail:
      press End, wait `delay_ms` (default 500 ms), then Enter.
    - an in-block newline is dropped by `insertText`: insert line runs, wait,
@@ -307,7 +337,9 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    collapse; the stored observed sequence stays one entry per component).
    Compare title, sequence,
    paragraphs (whitespace-normalized, zero-width dropped), headings, image
-   count/order, quotation text/source/style and table cells. A sequence
+   basenames (http(s) src path, not a `data:` placeholder), quotation
+   text/source/style (cite placeholder text is not a source) and table cells
+   from `tr.se-tr` / `td.se-cell`. A sequence
    difference refuses `sequence_mismatch`; any mismatch closes the tab without
    saving and refuses `editor_readback_mismatch`. Tags/visibility/category are
    set in the publish layer, not composed.
@@ -354,7 +386,11 @@ After a publish attempt, read the post URL:
   the post in a child frame: wait for and read the frame containing
   `.se-main-container` (fallback `.se-title-text`), parse paragraphs only from
   `.se-component.se-text .se-text-paragraph`, headings from `se-sectionTitle`,
-  and map `se-horizontalLine` → divider. Detect private visibility only from a
+  and map `se-horizontalLine` → divider. Quotations read
+  `.se-module-text.se-quote` / `.se-module-text.se-cite` (older
+  `.se-quotation-text` / `.se-quotation-source` and plain `blockquote` still
+  parse). Table cells stay `td`/`th`, including `td.se-cell`. Image ids are
+  the src basename; a `data:` src is ignored. Detect private visibility only from a
   visible short element with exact text `비공개` outside `.se-main-container`;
   absence leaves visibility empty (mismatch, not inferred private).
   Real PostView tags live outside the content container and are read from the
@@ -410,7 +446,10 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   Dec-2026 DOM plus the quirks above (`.se-content`, `.se-documentTitle`
   `.se-title-text`, `.se-component.se-text` paragraphs, `.se-placeholder`,
   newline drop, leading-emoji truncation, Enter cut guard, soft-break paragraph,
-  quotation style control, image file input, top-bar publish open, publish
+  text-format heading conversion, quotation option menu plus cite source,
+  divider quick insert, 3×3 table with select+Delete/add resize, image file
+  chooser that swaps a `data:` src for an `https` src plus a caption field,
+  top-bar publish open, publish
   layer with `#tag-input`/`#radio_time1`/visibility radios/labels/category,
   in-layer commit, confirm popup, restore prompt `.se-popup-alert-confirm`,
   read-back DOM). `tests/fixtures/mock_post.html` mirrors a PostView iframe with

@@ -16,11 +16,13 @@
     .se-component.se-sectionTitle { font-size: 1.3em; font-weight: 700; min-height: 28px; }
     .se-component.se-quotation { border-left: 3px solid #333; padding-left: 10px; }
     .se-component.se-l-quotation_corner { border-left: none; border: 1px solid #333; border-radius: 8px; padding: 8px; }
-    .se-quotation-text { min-height: 22px; }
-    .se-quotation-source { display: block; margin-top: 4px; }
+    .se-module-text.se-cite, .se-module-text.se-caption { color: #555; font-size: 13px; margin-top: 4px; }
     .se-component.se-table table { border-collapse: collapse; }
     .se-component.se-table td { border: 1px solid #aaa; min-width: 60px; min-height: 20px; padding: 2px 4px; }
+    .se-cell-controlbar-column, .se-cell-controlbar-row { display: flex; gap: 4px; margin-top: 4px; }
+    .se-cell-select-button, .se-cell-add-button { min-width: 18px; min-height: 18px; }
     .se-component.se-image img { max-width: 240px; display: block; }
+    .se-image-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
     .se-component.se-horizontalLine hr { border: none; border-top: 1px solid #999; margin: 12px 0; }
     .se-publish-layer { border: 1px solid #333; padding: 10px; margin-top: 12px; }
     .se-tag-area { border: 1px solid #ccc; padding: 6px; }
@@ -41,18 +43,30 @@
     <button type="button" data-click-area="tpb.publish">발행</button>
     <button type="button" data-click-area="tpb.save">임시저장</button>
     <button type="button" data-click-area="tpb.schedule">예약</button>
-    <button type="button" data-mock-control="heading">소제목</button>
-    <button type="button" data-mock-control="quotation">인용</button>
-    <button type="button" data-mock-control="image">사진</button>
-    <button type="button" data-mock-control="table">표</button>
-    <button type="button" data-mock-control="divider">구분선</button>
+    <button type="button" data-group="documentToolbar" data-name="image">사진</button>
+    <button type="button" data-group="documentToolbar" data-name="table">표</button>
+    <div data-name="insert-horizontal-line">
+      <button type="button" class="se-insert-horizontal-line-default-toolbar-button">구분선</button>
+    </div>
+    <div data-name="insert-quotation">
+      <button type="button" aria-haspopup="true">인용구</button>
+      <div id="quotation-options" hidden>
+        <button type="button" data-name="quotation" data-role="option" data-value="quotation_line">라인</button>
+        <button type="button" data-name="quotation" data-role="option" data-value="quotation_corner">코너</button>
+        <button type="button" data-name="quotation" data-role="option" data-value="default">기본</button>
+        <button type="button" data-name="quotation" data-role="option" data-value="quotation_bubble">말풍선</button>
+        <button type="button" data-name="quotation" data-role="option" data-value="quotation_underline">밑줄</button>
+        <button type="button" data-name="quotation" data-role="option" data-value="quotation_postit">포스트잇</button>
+      </div>
+    </div>
+    <button type="button" data-group="propertyToolbar" data-name="text-format" aria-haspopup="true">본문</button>
+    <div id="text-format-options" hidden>
+      <button type="button" data-group="propertyToolbar" data-name="text-format" data-role="option" data-value="text">본문</button>
+      <button type="button" data-group="propertyToolbar" data-name="text-format" data-role="option" data-value="sectionTitle">소제목</button>
+      <button type="button" data-group="propertyToolbar" data-name="text-format" data-role="option" data-value="quotation">인용구</button>
+    </div>
   </div>
-  <div class="se-quotation-style-list" hidden>
-    <button type="button" data-style="line">인용 줄</button>
-    <button type="button" data-style="corner">인용 코너</button>
-  </div>
-  <div class="se-table-size-list" hidden></div>
-  <input type="file" data-role="image-upload" accept="image/*" hidden>
+  <input id="mock-image-file" class="se-image-file-input" type="file" accept="image/*">
 
   <div class="se-body">
     <div class="se-content">
@@ -143,10 +157,22 @@
     syncMock();
 
     var content = document.querySelector(".se-content");
-    var quoteList = document.querySelector(".se-quotation-style-list");
-    var tableList = document.querySelector(".se-table-size-list");
+    var formatMenu = document.getElementById("text-format-options");
+    var quoteMenu = document.getElementById("quotation-options");
+    var imageInput = document.getElementById("mock-image-file");
     var tagInput = document.querySelector("#tag-input");
     var nextTagId = 1;
+    var formatMode = "text";
+    var activeParagraph = null;
+    var tableSelection = null;
+
+    document.addEventListener("mousedown", function (event) {
+      var button = event.target && event.target.closest && event.target.closest("button");
+      if (!button) { return; }
+      if (button.closest(".se-toolbar, .se-cell-controlbar-column, .se-cell-controlbar-row")) {
+        event.preventDefault();
+      }
+    });
 
     function textWithoutPlaceholder(el) {
       var clone = el.cloneNode(true);
@@ -174,6 +200,9 @@
       var sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
+      if (el.classList && el.classList.contains("se-text-paragraph") && !el.closest(".se-documentTitle")) {
+        activeParagraph = el;
+      }
     }
 
     function isEmojiStart(text) {
@@ -243,7 +272,9 @@
         if (titlePara) { focusEnd(titlePara); }
         return;
       }
-      var editable = target.closest(".se-text-paragraph, .se-quotation-text, .se-table-cell");
+      var cell = target.closest("td.se-cell");
+      if (cell && cell.isContentEditable) { focusEnd(cell); return; }
+      var editable = target.closest(".se-text-paragraph");
       if (editable && editable.isContentEditable) { focusEnd(editable); }
     });
 
@@ -270,34 +301,32 @@
       if (!comps.length) { return null; }
       var last = comps[comps.length - 1];
       if (!last.classList.contains("se-text")) { return null; }
-      var para = last.querySelector(".se-text-paragraph");
-      if (!para || textWithoutPlaceholder(para).replace(/\s+/g, "").length !== 0) { return null; }
-      last.remove();
+      var paras = last.querySelectorAll(".se-text-paragraph");
+      if (!paras.length) { last.remove(); return null; }
+      var para = paras[paras.length - 1];
+      if (textWithoutPlaceholder(para).replace(/\s+/g, "").length !== 0) { return null; }
+      para.remove();
+      if (!last.querySelector(".se-text-paragraph")) { last.remove(); }
       return para;
-    }
-
-    function findNextComponent(comp) {
-      var node = comp.nextElementSibling;
-      while (node) {
-        if (node.classList && node.classList.contains("se-component")) { return node; }
-        node = node.nextElementSibling;
-      }
-      return null;
     }
 
     function handleEnter(target) {
       if (target.closest(".se-documentTitle")) {
         var first = content.querySelector(".se-component.se-text .se-text-paragraph");
         if (first) { focusEnd(first); }
+        else { appendTrailingText(); }
         return;
       }
       var comp = target.closest(".se-component");
-      var next = comp ? findNextComponent(comp) : null;
-      if (next && next.classList.contains("se-text")) {
-        focusEnd(next.querySelector(".se-text-paragraph"));
+      if (comp && comp.classList.contains("se-text") && formatMode === "text") {
+        var para = document.createElement("p");
+        para.className = "se-text-paragraph";
+        para.contentEditable = "true";
+        comp.appendChild(para);
+        focusEnd(para);
         return;
       }
-      var newComp = newTextComponent();
+      var newComp = formatMode === "sectionTitle" ? newHeadingComponent() : newTextComponent();
       if (comp && comp.parentNode === content) {
         content.insertBefore(newComp, comp.nextSibling);
       } else {
@@ -346,117 +375,219 @@
       }
     });
 
-    // Toolbar: heading
-    document.querySelector('[data-mock-control="heading"]').addEventListener("click", function () {
-      takeTrailingEmpty();
+    function newHeadingComponent() {
       var comp = document.createElement("div");
       comp.className = "se-component se-sectionTitle se-l-default";
       var para = document.createElement("p");
       para.className = "se-text-paragraph";
       para.contentEditable = "true";
       comp.appendChild(para);
-      content.appendChild(comp);
+      return comp;
+    }
+
+    function currentBodyParagraph() {
+      if (activeParagraph && activeParagraph.isConnected) { return activeParagraph; }
+      var paras = content.querySelectorAll(".se-component.se-text .se-text-paragraph");
+      return paras.length ? paras[paras.length - 1] : null;
+    }
+
+    function placeholderParagraph(label) {
+      var para = document.createElement("p");
+      para.className = "se-text-paragraph";
+      para.contentEditable = "true";
+      var hint = document.createElement("span");
+      hint.className = "se-placeholder";
+      hint.textContent = label;
+      para.appendChild(hint);
+      return para;
+    }
+
+    function moduleText(className, label) {
+      var wrap = document.createElement("div");
+      wrap.className = "se-module-text " + className;
+      wrap.appendChild(placeholderParagraph(label));
+      return wrap;
+    }
+
+    document.querySelector('[data-name="text-format"][aria-haspopup="true"]').addEventListener("click", function () {
+      formatMenu.hidden = false;
+    });
+    formatMenu.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-role='option']");
+      if (!button) { return; }
+      formatMenu.hidden = true;
+      formatMode = button.dataset.value || "text";
+      if (formatMode !== "sectionTitle") { return; }
+      var para = currentBodyParagraph();
+      if (!para) { return; }
+      var comp = para.closest(".se-component");
+      if (comp && comp.classList.contains("se-sectionTitle")) {
+        focusEnd(para);
+        return;
+      }
+      var heading = document.createElement("div");
+      heading.className = "se-component se-sectionTitle se-l-default";
+      heading.appendChild(para);
+      if (comp && comp.parentNode) {
+        comp.parentNode.insertBefore(heading, comp.nextSibling);
+        if (!comp.querySelector(".se-text-paragraph")) { comp.remove(); }
+      } else {
+        content.appendChild(heading);
+      }
       focusEnd(para);
       updatePlaceholder();
     });
 
-    // Toolbar: quotation
-    document.querySelector('[data-mock-control="quotation"]').addEventListener("click", function () {
-      tableList.hidden = true;
-      quoteList.hidden = !quoteList.hidden;
+    document.querySelector('[data-name="insert-quotation"] button[aria-haspopup="true"]').addEventListener("click", function () {
+      quoteMenu.hidden = false;
     });
-
-    quoteList.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-style]");
+    quoteMenu.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-value]");
       if (!button) { return; }
-      quoteList.hidden = true;
+      quoteMenu.hidden = true;
+      var value = button.dataset.value;
+      var style = value === "quotation_corner" ? "corner" : "line";
       takeTrailingEmpty();
-      var style = button.dataset.style;
       var comp = document.createElement("div");
       comp.className = "se-component se-quotation se-l-quotation_" + style;
-      comp.dataset.style = style;
-      var text = document.createElement("p");
-      text.className = "se-text-paragraph se-quotation-text";
-      text.contentEditable = "true";
-      var source = document.createElement("input");
-      source.className = "se-quotation-source";
-      source.type = "text";
-      source.placeholder = "출처";
-      comp.appendChild(text);
-      comp.appendChild(source);
+      var quote = moduleText("se-quote", "인용구를 입력하세요");
+      var cite = moduleText("se-cite se-is-on", "출처 입력");
+      comp.appendChild(quote);
+      comp.appendChild(cite);
       content.appendChild(comp);
-      focusEnd(text);
+      focusEnd(quote.querySelector(".se-text-paragraph"));
       updatePlaceholder();
     });
 
-    // Toolbar: image
-    var imageInput = document.querySelector('[data-role="image-upload"]');
     imageInput.addEventListener("change", function () {
       var file = imageInput.files && imageInput.files[0];
       if (!file) { return; }
+      var fileName = file.name;
       takeTrailingEmpty();
       var comp = document.createElement("div");
       comp.className = "se-component se-image se-l-default";
-      comp.dataset.source = file.name;
       var img = document.createElement("img");
-      img.alt = file.name;
-      img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+      img.className = "se-image-resource";
+      img.alt = fileName;
+      img.src = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg'/>");
       comp.appendChild(img);
+      comp.appendChild(moduleText("se-caption", "사진 설명을 입력하세요"));
       content.appendChild(comp);
       imageInput.value = "";
       appendTrailingText();
       updatePlaceholder();
+      setTimeout(function () {
+        img.src = "https://blogfiles.pstatic.net/mock/" + fileName + "?type=w1";
+      }, 40);
+    });
+    document.querySelector('[data-group="documentToolbar"][data-name="image"]').addEventListener("click", function () {
+      imageInput.click();
     });
 
-    // Toolbar: table
-    var tableButton = document.querySelector('[data-mock-control="table"]');
-    (function buildTableSizes() {
-      for (var r = 1; r <= 5; r += 1) {
-        for (var c = 1; c <= 5; c += 1) {
-          var b = document.createElement("button");
-          b.type = "button";
-          b.dataset.rows = String(r);
-          b.dataset.cols = String(c);
-          b.textContent = r + "x" + c;
-          tableList.appendChild(b);
-        }
+    function makeCell() {
+      var td = document.createElement("td");
+      td.className = "se-cell";
+      td.contentEditable = "true";
+      return td;
+    }
+
+    function bindSelect(button, comp, axis) {
+      button.addEventListener("click", function (event) {
+        event.preventDefault();
+        var buttons = button.parentElement.querySelectorAll(".se-cell-select-button");
+        var index = Array.prototype.indexOf.call(buttons, button);
+        tableSelection = { comp: comp, axis: axis, index: index };
+      });
+    }
+
+    function makeControlBar(axis, comp) {
+      var bar = document.createElement("div");
+      bar.className = axis === "col" ? "se-cell-controlbar-column" : "se-cell-controlbar-row";
+      for (var i = 0; i < 3; i += 1) {
+        var select = document.createElement("button");
+        select.type = "button";
+        select.className = "se-cell-select-button";
+        select.textContent = String(i + 1);
+        bindSelect(select, comp, axis);
+        bar.appendChild(select);
       }
-    })();
-    tableButton.addEventListener("click", function () {
-      quoteList.hidden = true;
-      tableList.hidden = !tableList.hidden;
-    });
-    tableList.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-rows]");
-      if (!button) { return; }
-      tableList.hidden = true;
-      var rows = parseInt(button.dataset.rows, 10);
-      var cols = parseInt(button.dataset.cols, 10);
+      var add = document.createElement("button");
+      add.type = "button";
+      add.className = "se-cell-add-button";
+      add.textContent = "+";
+      add.addEventListener("click", function (event) {
+        event.preventDefault();
+        tableSelection = null;
+        if (axis === "col") {
+          comp.querySelectorAll("tr.se-tr").forEach(function (tr) { tr.appendChild(makeCell()); });
+        } else {
+          var sample = comp.querySelector("tr.se-tr");
+          var width = sample ? sample.querySelectorAll("td.se-cell").length : 3;
+          var tr = document.createElement("tr");
+          tr.className = "se-tr";
+          for (var c = 0; c < width; c += 1) { tr.appendChild(makeCell()); }
+          comp.querySelector("table.se-table-content tbody").appendChild(tr);
+        }
+        var select = document.createElement("button");
+        select.type = "button";
+        select.className = "se-cell-select-button";
+        bindSelect(select, comp, axis);
+        bar.insertBefore(select, add);
+      });
+      bar.appendChild(add);
+      return bar;
+    }
+
+    function deleteTableAxis(sel) {
+      var comp = sel.comp;
+      if (!comp.isConnected) { return; }
+      if (sel.axis === "col") {
+        comp.querySelectorAll("tr.se-tr").forEach(function (tr) {
+          var cells = tr.querySelectorAll("td.se-cell");
+          if (cells[sel.index]) { cells[sel.index].remove(); }
+        });
+        var buttons = comp.querySelectorAll(".se-cell-controlbar-column .se-cell-select-button");
+        if (buttons[sel.index]) { buttons[sel.index].remove(); }
+      } else {
+        var rows = comp.querySelectorAll("tr.se-tr");
+        if (rows[sel.index]) { rows[sel.index].remove(); }
+        var rbuttons = comp.querySelectorAll(".se-cell-controlbar-row .se-cell-select-button");
+        if (rbuttons[sel.index]) { rbuttons[sel.index].remove(); }
+      }
+    }
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key !== "Delete" || !tableSelection) { return; }
+      event.preventDefault();
+      event.stopPropagation();
+      var sel = tableSelection;
+      tableSelection = null;
+      deleteTableAxis(sel);
+    }, true);
+
+    document.querySelector('[data-group="documentToolbar"][data-name="table"]').addEventListener("click", function () {
       takeTrailingEmpty();
       var comp = document.createElement("div");
       comp.className = "se-component se-table se-l-default";
       var table = document.createElement("table");
-      table.className = "se-table";
+      table.className = "se-table-content";
       var tbody = document.createElement("tbody");
-      for (var i = 0; i < rows; i += 1) {
+      for (var r = 0; r < 3; r += 1) {
         var tr = document.createElement("tr");
-        for (var j = 0; j < cols; j += 1) {
-          var td = document.createElement("td");
-          td.className = "se-table-cell";
-          td.contentEditable = "true";
-          tr.appendChild(td);
-        }
+        tr.className = "se-tr";
+        for (var c = 0; c < 3; c += 1) { tr.appendChild(makeCell()); }
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
       comp.appendChild(table);
+      comp.appendChild(makeControlBar("col", comp));
+      comp.appendChild(makeControlBar("row", comp));
       content.appendChild(comp);
       appendTrailingText();
       updatePlaceholder();
     });
 
-    // Toolbar: divider
-    document.querySelector('[data-mock-control="divider"]').addEventListener("click", function () {
+    document.querySelector("button.se-insert-horizontal-line-default-toolbar-button").addEventListener("click", function () {
       takeTrailingEmpty();
       var comp = document.createElement("div");
       comp.className = "se-component se-horizontalLine se-l-default";

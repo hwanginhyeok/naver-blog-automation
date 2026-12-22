@@ -299,6 +299,8 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             or node.get("src")
             or ""
         )
+        if str(source).startswith("data:"):
+            continue
         identifier = _image_id(source)
         if identifier:
             images.append(identifier)
@@ -313,26 +315,26 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
             classes = " ".join(node.get("class", []) or [])
             style = "corner" if "corner" in classes else "line"
         source = ""
-        source_node = node.select_one(".se-quotation-source, cite, [data-source]")
+        source_node = node.select_one(
+            ".se-module-text.se-cite, .se-quotation-source, cite, [data-source]"
+        )
         if source_node is not None:
             if source_node.has_attr("value") and source_node.get("value"):
                 source = str(source_node.get("value"))
             elif source_node.has_attr("data-source") and source_node.get("data-source"):
                 source = str(source_node.get("data-source"))
             else:
-                source = source_node.get_text(" ", strip=True)
-        for extra in node.select(".se-quotation-source, cite"):
+                source = _clean_text(source_node)
+        for extra in node.select(".se-module-text.se-cite, .se-quotation-source, cite"):
             extra.extract()
-        text_node = node.select_one(".se-quotation-text")
-        text = (
-            text_node.get_text(" ", strip=True)
-            if text_node is not None
-            else node.get_text(" ", strip=True)
+        text_node = node.select_one(
+            ".se-module-text.se-quote .se-text-paragraph, .se-quotation-text, .se-text-paragraph"
         )
+        text = _clean_text(text_node) if text_node is not None else _clean_text(node)
         quotations.append(
             {
                 "style": style,
-                "text": normalize_text(text),
+                "text": text,
                 "source": normalize_text(source),
             }
         )

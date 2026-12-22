@@ -286,6 +286,50 @@ PUBLIC_FRAME_HTML = PRIVATE_FRAME_HTML.replace(
 )
 
 
+def test_parse_post_html_reads_smarteditor_quote_cite_table_and_image():
+    html = """
+    <div class="se-main-container">
+      <div class="se-title-text">제목</div>
+      <div class="se-component se-quotation se-l-quotation_line">
+        <div class="se-module-text se-quote">
+          <p class="se-text-paragraph">줄 인용</p>
+        </div>
+        <div class="se-module-text se-cite se-is-on">
+          <p class="se-text-paragraph"><span class="se-placeholder">출처 입력</span>공식 자료</p>
+        </div>
+      </div>
+      <div class="se-component se-quotation se-l-quotation_corner">
+        <div class="se-module-text se-quote">
+          <p class="se-text-paragraph">코너 인용</p>
+        </div>
+        <div class="se-module-text se-cite">
+          <p class="se-text-paragraph"><span class="se-placeholder">출처 입력</span></p>
+        </div>
+      </div>
+      <div class="se-component se-image">
+        <img class="se-image-resource" alt="cover.png"
+             src="data:image/svg+xml,placeholder">
+        <img class="se-image-resource" alt="cover.png"
+             src="https://blogfiles.pstatic.net/abc/cover.png?type=w1">
+      </div>
+      <div class="se-component se-table">
+        <table class="se-table-content">
+          <tr class="se-tr">
+            <td class="se-cell">a</td><td class="se-cell">b</td><th>c</th>
+          </tr>
+        </table>
+      </div>
+    </div>
+    """
+    parsed = parse_post_html(html)
+    assert parsed["quotations"] == [
+        {"style": "line", "text": "줄 인용", "source": "공식 자료"},
+        {"style": "corner", "text": "코너 인용", "source": ""},
+    ]
+    assert parsed["images"] == ["cover.png"]
+    assert parsed["tables"] == [[["a", "b", "c"]]]
+
+
 def test_parse_postview_content_frame_html_fields_and_sequence():
     parsed = parse_post_html(POSTVIEW_FRAME_HTML)
     assert parsed["title"] == "실제 제목"
