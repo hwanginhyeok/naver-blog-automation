@@ -10,6 +10,7 @@ A local-first, single-operator kit for a Naver Blog: collect official/press sour
 
 ## 연결된 곳 / Where it is used
 
+- **강의 영상**: [네이버 블로그 자동화, 실제 네이버에서는 이렇게 됩니다](https://www.youtube.com/watch?v=IH0dhk7TuKE) (YouTube @BE:Analogue, 8:56) — 실제 운영 중인 네이버 페이지·SmartEditor·검색·댓글 화면으로 이 키트의 단계를 따라가는 강의입니다.
 - **AI로 같이 만들기 — 13번째 수업 주제**: [네이버 블로그 자동화](https://hwanginhyeok.github.io/ai-build-together/topics/naver-blog-automation/) — 이 키트의 19블록 구조를 오프라인 작은 버전으로 연습하는 공개 수업 자료. 수업 소개: [AI로 같이 만들기 1:1 레슨](https://hwanginhyeok.github.io/builder-hwang/class/)
 - **포트폴리오**: [황인혁 포트폴리오 — 인성이 블로그 케이스](https://hwanginhyeok.github.io/portfolio/cases/insung-blog/)에서 이 키트를 공개 도구로 소개합니다.
 - **하네스 도구**: HIH 하네스에서는 `naver-blog` 명령이 PATH(`~/bin/naver-blog`)와 `hih tools list`(`make` 영역, `naver-blog`) 도구로 등록되어 있습니다.
