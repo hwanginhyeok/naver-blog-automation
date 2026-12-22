@@ -610,8 +610,8 @@ def _refocus_body_paragraph(page: Any) -> None:
         area.first.click()
 
 
-# Keep the selector in the script. The second evaluate argument was not applied,
-# so the hint stayed, and the inner_text fallback copied it into the readback.
+# Keep a JS backslash-n escape. A real newline here is a SyntaxError, and the
+# old inner_text fallback then kept the .se-placeholder hint.
 _PLACEHOLDER_TEXT_JS = (
     "el => {"
     " const clone = el.cloneNode(true);"
@@ -912,9 +912,8 @@ def _compose_heading(page: Any, block: dict, delay_ms: int, *, is_last: bool) ->
     _type_text(page, block["text"], delay_ms)
     if is_last:
         return
-    # sectionTitle stays on this paragraph; reset before Enter or the next block is a heading too.
-    _choose_text_format(page, "text", delay_ms)
-    page.locator(SELECTORS["section_title"]).last.click()
+    # Enter after a heading opens a normal text paragraph. The editor clears
+    # the format itself. Choosing "text" converts this heading back to se-text.
     _finish_block(page, delay_ms)
 
 

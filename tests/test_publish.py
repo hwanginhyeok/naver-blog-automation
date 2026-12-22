@@ -332,8 +332,10 @@ def test_text_without_placeholder_strips_quote_cite_caption_and_cell():
     )
 
     assert "querySelectorAll(placeholder)" not in _PLACEHOLDER_TEXT_JS
-    assert '.se-placeholder' in _PLACEHOLDER_TEXT_JS
-    assert "replaceWith" in _PLACEHOLDER_TEXT_JS
+    assert ".se-placeholder" in _PLACEHOLDER_TEXT_JS
+    # A real newline inside replaceWith("...") is the SyntaxError that skipped removal.
+    assert "\n" not in _PLACEHOLDER_TEXT_JS
+    assert "replaceWith('\\n')" in _PLACEHOLDER_TEXT_JS
 
     class Node:
         def __init__(self, html: str) -> None:
