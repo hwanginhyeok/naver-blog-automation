@@ -61,7 +61,22 @@ def _normalize_observed(raw: dict, *, default_visibility: str = "") -> dict:
                 if isinstance(row, list)
             ]
         )
-    return {
+    raw_images = data.get("images", []) or []
+    images: list[str] = []
+    captions: list[str] = []
+    has_captions = "image_captions" in data
+    raw_captions = data.get("image_captions") if has_captions else None
+    if not isinstance(raw_captions, list):
+        raw_captions = []
+    for index, item in enumerate(raw_images):
+        identifier = _image_id(item)
+        if not identifier:
+            continue
+        images.append(identifier)
+        if has_captions:
+            text = raw_captions[index] if index < len(raw_captions) else ""
+            captions.append(normalize_text(text))
+    observed = {
         "title": normalize_text(data.get("title", "")),
         "sequence": [str(item) for item in (data.get("sequence", []) or []) if str(item)],
         "paragraphs": [
@@ -74,9 +89,7 @@ def _normalize_observed(raw: dict, *, default_visibility: str = "") -> dict:
             for item in (data.get("headings", []) or [])
             if normalize_text(item)
         ],
-        "images": [
-            _image_id(item) for item in (data.get("images", []) or []) if _image_id(item)
-        ],
+        "images": images,
         "quotations": quotations,
         "tables": tables,
         "tags": [
@@ -87,6 +100,9 @@ def _normalize_observed(raw: dict, *, default_visibility: str = "") -> dict:
         "visibility": str(data.get("visibility") or default_visibility or ""),
         "category": normalize_text(data.get("category", "")),
     }
+    if has_captions:
+        observed["image_captions"] = captions
+    return observed
 
 
 COMPONENT_SEQUENCE_KINDS = {
@@ -223,6 +239,17 @@ def _extract_tags(soup: Any) -> list[str]:
     return tags
 
 
+_IMAGE_CAPTION_SELECTOR = ".se-module-text.se-caption, .se-image-caption"
+
+
+def _caption_for_image(node: Any) -> str:
+    module = node.find_parent(class_="se-image") if hasattr(node, "find_parent") else None
+    if module is None:
+        return ""
+    caption = module.select_one(_IMAGE_CAPTION_SELECTOR)
+    return _clean_text(caption) if caption is not None else ""
+
+
 def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
     soup = BeautifulSoup(html or "", "html.parser")
     root = (
@@ -288,6 +315,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
         ]
 
     images: list[str] = []
+    image_captions: list[str] = []
     image_nodes = root.select(".se-component.se-image img")
     if not image_nodes and not components:
         image_nodes = root.select("img")
@@ -304,6 +332,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
         identifier = _image_id(source)
         if identifier:
             images.append(identifier)
+            image_captions.append(_caption_for_image(node))
 
     quotations: list[dict] = []
     quote_nodes = root.select(".se-component.se-quotation")
@@ -379,6 +408,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
         "paragraphs": paragraphs,
         "headings": headings,
         "images": images,
+        "image_captions": image_captions,
         "quotations": quotations,
         "tables": tables,
         "tags": tags,

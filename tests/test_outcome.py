@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from naver_blog_automation.models import PublishAttempt
-from naver_blog_automation.outcome import parse_post_html, verify_outcome
+from naver_blog_automation.outcome import _normalize_observed, parse_post_html, verify_outcome
 from naver_blog_automation.publish import compare_readback, expected_readback
 
 
@@ -97,6 +97,7 @@ def test_public_outcome_verified_writes_receipt_and_screenshot(tmp_path):
     assert receipt["status"] == "verified"
     assert receipt["expected"]["title"] == "제목"
     assert receipt["observed"]["title"] == "제목"
+    assert receipt["observed"]["image_captions"] == [""]
     assert any((tmp_path / "receipts" / "p1").glob("*.png"))
 
 
@@ -237,6 +238,7 @@ def test_parse_post_html_accepts_editor_like_markup():
     assert parsed["paragraphs"] == ["문단"]
     assert parsed["quotations"][0]["style"] == "corner"
     assert parsed["images"] == ["cover.png"]
+    assert parsed["image_captions"] == [""]
     assert parsed["tables"] == [[["a", "1"]]]
     assert parsed["tags"] == ["태그"]
     assert parsed["visibility"] == "public"
@@ -327,7 +329,100 @@ def test_parse_post_html_reads_smarteditor_quote_cite_table_and_image():
         {"style": "corner", "text": "코너 인용", "source": ""},
     ]
     assert parsed["images"] == ["cover.png"]
+    assert parsed["image_captions"] == [""]
     assert parsed["tables"] == [[["a", "b", "c"]]]
+
+
+def test_parse_post_html_image_captions_align_and_skip_placeholder():
+    html = """
+    <div class="se-main-container">
+      <div class="se-component se-image">
+        <img src="https://cdn.example/a.png">
+        <div class="se-module-text se-caption">
+          <p class="se-text-paragraph"><span class="se-placeholder">사진 설명을 입력하세요</span>첫째  캡션</p>
+        </div>
+      </div>
+      <div class="se-component se-image">
+        <img src="https://cdn.example/b.png">
+        <div class="se-module-text se-caption">
+          <p class="se-text-paragraph"><span class="se-placeholder">사진 설명을 입력하세요</span></p>
+        </div>
+      </div>
+      <div class="se-component se-image">
+        <img src="https://cdn.example/c.png">
+      </div>
+      <div class="se-component se-image">
+        <img src="https://cdn.example/d.png">
+        <div class="se-image-caption">넷째 캡션</div>
+      </div>
+    </div>
+    """
+    parsed = parse_post_html(html)
+    assert parsed["images"] == ["a.png", "b.png", "c.png", "d.png"]
+    assert parsed["image_captions"] == ["첫째 캡션", "", "", "넷째 캡션"]
+    normalized = _normalize_observed(parsed)
+    assert normalized["image_captions"] == parsed["image_captions"]
+    assert "image_captions" not in _normalize_observed({"images": ["a.png"], "title": "제목"})
+    skipped = parse_post_html(
+        '<div class="se-component se-image"><img src="data:image/png;base64,aaaa">'
+        '<div class="se-image-caption">버려질 캡션</div></div>'
+    )
+    assert skipped["images"] == []
+    assert skipped["image_captions"] == []
+    expected = expected_readback(
+        {
+            "title": "",
+            "visibility": "",
+            "blocks": [
+                {"type": "image", "path": "a.png", "caption": "첫째 캡션"},
+                {"type": "image", "path": "b.png"},
+                {"type": "image", "path": "c.png"},
+                {"type": "image", "path": "d.png", "caption": "넷째 캡션"},
+            ],
+        }
+    )
+    assert compare_readback(expected, parsed) == []
+
+
+def test_verify_outcome_requires_matching_image_caption(tmp_path):
+    post = {
+        "post_id": "p1",
+        "title": "제목",
+        "category": "",
+        "tags": [],
+        "visibility": "public",
+        "blocks": [{"type": "image", "path": "runs/x/cover.png", "caption": "사진 설명"}],
+    }
+    html = """
+    <div class="se-main-container" data-visibility="public">
+      <div class="se-title-text">제목</div>
+      <div class="se-component se-image">
+        <img class="se-image-resource" src="https://blogfiles.pstatic.net/abc/cover.png?type=w1">
+        <div class="se-module-text se-caption">
+          <p class="se-text-paragraph"><span class="se-placeholder">사진 설명을 입력하세요</span>사진 설명</p>
+        </div>
+      </div>
+    </div>
+    """
+    outcome = verify_outcome(
+        post,
+        _attempt(),
+        http=_Http(_Response(html)),
+        receipts_dir=tmp_path / "ok",
+    )
+    assert outcome.status == "verified"
+    assert outcome.observed["images"] == ["cover.png"]
+    assert outcome.observed["image_captions"] == ["사진 설명"]
+
+    bad = html.replace("사진 설명</p>", "다른 설명</p>")
+    outcome = verify_outcome(
+        post,
+        _attempt(),
+        http=_Http(_Response(bad)),
+        receipts_dir=tmp_path / "bad",
+    )
+    assert outcome.status == "mismatch"
+    assert "image_caption_mismatch:0" in outcome.observed["mismatches"]
 
 
 def test_parse_postview_content_frame_html_fields_and_sequence():
@@ -340,6 +435,7 @@ def test_parse_postview_content_frame_html_fields_and_sequence():
         {"style": "line", "text": "인용 문장", "source": "출처 기관"}
     ]
     assert parsed["images"] == ["cover.png"]
+    assert parsed["image_captions"] == [""]
     assert parsed["tables"] == [[["항목", "값"]]]
     assert parsed["tags"] == ["태그"]
     assert parsed["visibility"] == "private"

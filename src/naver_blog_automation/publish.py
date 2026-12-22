@@ -162,6 +162,7 @@ def expected_readback(post: dict) -> dict:
     paragraphs: list[str] = []
     headings: list[str] = []
     images: list[str] = []
+    image_captions: list[str] = []
     quotations: list[dict] = []
     tables: list[list[list[str]]] = []
     for block in blocks if isinstance(blocks, list) else []:
@@ -184,6 +185,7 @@ def expected_readback(post: dict) -> dict:
             )
         elif btype == "image":
             images.append(Path(str(block.get("path", ""))).name)
+            image_captions.append(normalize_text(block.get("caption", "")))
         elif btype == "table":
             rows = block.get("rows", [])
             tables.append(
@@ -199,6 +201,7 @@ def expected_readback(post: dict) -> dict:
         "paragraphs": paragraphs,
         "headings": headings,
         "images": images,
+        "image_captions": image_captions,
         "quotations": quotations,
         "tables": tables,
         "tags": [normalize_tag(tag) for tag in post.get("tags", [])],
@@ -262,6 +265,36 @@ def compare_readback(
         if exp != obs:
             problems.append(f"image_order_mismatch:{index}")
 
+    obs_has_captions = isinstance(observed, dict) and "image_captions" in observed
+    exp_raw = field(expected, "image_captions", [])
+    obs_raw = field(observed, "image_captions", [])
+    exp_captions = [
+        normalize_text(item) for item in (exp_raw if isinstance(exp_raw, list) else [])
+    ]
+    obs_captions = [
+        normalize_text(item) for item in (obs_raw if isinstance(obs_raw, list) else [])
+    ]
+    # A dict from before captions existed has no key. That matches only when
+    # every expected caption is empty; a real caption still has to be checked.
+    if obs_has_captions or any(exp_captions):
+        if not obs_has_captions:
+            problems.append(
+                "image_caption_count_mismatch:"
+                f"expected={len(exp_captions)},observed=0"
+            )
+            for index, caption in enumerate(exp_captions):
+                if caption:
+                    problems.append(f"image_caption_missing:{index}")
+        else:
+            if len(exp_captions) != len(obs_captions):
+                problems.append(
+                    "image_caption_count_mismatch:"
+                    f"expected={len(exp_captions)},observed={len(obs_captions)}"
+                )
+            for index, (exp, obs) in enumerate(zip(exp_captions, obs_captions)):
+                if exp != obs:
+                    problems.append(f"image_caption_mismatch:{index}")
+
     exp_quotes = field(expected, "quotations", [])
     obs_quotes = field(observed, "quotations", [])
     if len(exp_quotes) != len(obs_quotes):
@@ -313,6 +346,7 @@ CONTENT_READBACK_FIELDS = (
     "paragraphs",
     "headings",
     "images",
+    "image_captions",
     "quotations",
     "tables",
 )
@@ -1249,6 +1283,7 @@ def editor_readback(page: Any) -> dict:
                 headings.append(text)
 
     images: list[str] = []
+    image_captions: list[str] = []
     image_locator = page.locator(SELECTORS["image_module"])
     for index in range(image_locator.count()):
         module = image_locator.nth(index)
@@ -1257,8 +1292,14 @@ def editor_readback(page: Any) -> dict:
             source = ""
         if not source:
             source = module.get_attribute("data-source") or ""
-        if source and not source.startswith("data:"):
-            images.append(Path(urlsplit(source).path or source).name)
+        if not source or source.startswith("data:"):
+            continue
+        images.append(Path(urlsplit(source).path or source).name)
+        caption_loc = module.locator(SELECTORS["image_caption"])
+        caption = (
+            _text_without_placeholder(caption_loc.first) if caption_loc.count() > 0 else ""
+        )
+        image_captions.append(caption)
 
     quotations: list[dict] = []
     quote_locator = page.locator(SELECTORS["quotation_module"])
@@ -1318,6 +1359,7 @@ def editor_readback(page: Any) -> dict:
         "paragraphs": paragraphs,
         "headings": headings,
         "images": images,
+        "image_captions": image_captions,
         "quotations": quotations,
         "tables": tables,
         "tags": tags,

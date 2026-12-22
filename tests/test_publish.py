@@ -116,6 +116,44 @@ def test_compare_readback_normalizes_and_reports_fields():
     assert compare_readback(expected, same) == []
 
 
+def test_compare_readback_image_captions_match_mismatch_and_legacy_absence():
+    post = _post(
+        blocks=[
+            {"type": "image", "path": "runs/x/one.png", "caption": "첫째  캡션"},
+            {"type": "image", "path": "two.png"},
+        ]
+    )
+    expected = expected_readback(post)
+    assert expected["images"] == ["one.png", "two.png"]
+    assert expected["image_captions"] == ["첫째 캡션", ""]
+    assert compare_readback(expected, expected) == []
+
+    spaced = dict(expected)
+    spaced["image_captions"] = ["첫째   캡션", ""]
+    assert compare_readback(expected, spaced) == []
+
+    changed = dict(expected)
+    changed["image_captions"] = ["다른 캡션", ""]
+    assert "image_caption_mismatch:0" in compare_readback(expected, changed)
+
+    short = dict(expected)
+    short["image_captions"] = ["첫째 캡션"]
+    assert (
+        "image_caption_count_mismatch:expected=2,observed=1"
+        in compare_readback(expected, short)
+    )
+
+    missing = {key: value for key, value in expected.items() if key != "image_captions"}
+    problems = compare_readback(expected, missing)
+    assert "image_caption_missing:0" in problems
+    assert "image_caption_count_mismatch:expected=2,observed=0" in problems
+
+    empty = expected_readback(_post(blocks=[{"type": "image", "path": "runs/x/two.png"}]))
+    legacy = {key: value for key, value in empty.items() if key != "image_captions"}
+    assert compare_readback(empty, legacy) == []
+    assert compare_readback(missing, dict(missing)) == []
+
+
 def test_publish_requires_approval_for_exact_digest():
     post = _post()
     digest = post_digest(post)
