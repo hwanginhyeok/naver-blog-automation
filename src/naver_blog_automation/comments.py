@@ -105,6 +105,7 @@ _OPEN_WAIT_MS = 10000
 _OPEN_POLL_MS = 200
 _OPEN_ATTEMPT_MS = 1000
 _BIND_WAIT_MS = 8000
+_BIND_RETRY_PAUSE_MS = 400
 
 
 class CommentError(Exception):
@@ -1061,14 +1062,7 @@ def _wait_until(scope: Any, predicate: Any, timeout_ms: int, poll_ms: int) -> bo
         _wait(scope, poll_ms)
 
 
-def select_reply_target(page: Any, comment_id: str) -> None:
-    cid = str(comment_id or "").strip()
-    if not cid:
-        raise CommentError("comment_target_not_found", "empty")
-    scope = _post_scope(page)
-    _open_comments(scope)
-    if _reply_target_on_scope(scope) == cid:
-        return
+def _reply_button(scope: Any, cid: str) -> Any:
     node = _find_comment_item(scope, cid)
     if node is None:
         raise CommentError("comment_target_not_found", cid)
@@ -1082,16 +1076,35 @@ def select_reply_target(page: Any, comment_id: str) -> None:
         button_count = 0
     if button_count == 0:
         raise CommentError("comment_target_not_found", f"{cid}:reply_control_missing")
-    _click_locator(button.first)
-    bound = _wait_until(
+    return button.first
+
+
+def _bind_reply_once(scope: Any, cid: str) -> bool:
+    _click_locator(_reply_button(scope, cid))
+    return _wait_until(
         scope,
         lambda: _reply_target_on_scope(scope) == cid,
         _BIND_WAIT_MS,
         _OPEN_POLL_MS,
     )
-    if not bound:
-        observed = _reply_target_on_scope(scope)
-        raise CommentError("comment_target_not_found", f"{cid}:bind_failed:{observed}")
+
+
+def select_reply_target(page: Any, comment_id: str) -> None:
+    cid = str(comment_id or "").strip()
+    if not cid:
+        raise CommentError("comment_target_not_found", "empty")
+    scope = _post_scope(page)
+    _open_comments(scope)
+    if _reply_target_on_scope(scope) == cid:
+        return
+    if _bind_reply_once(scope, cid):
+        return
+    # A fresh comment list can ignore the first reply click. Re-find and click once more.
+    _wait(scope, _BIND_RETRY_PAUSE_MS)
+    if _bind_reply_once(scope, cid):
+        return
+    observed = _reply_target_on_scope(scope)
+    raise CommentError("comment_target_not_found", f"{cid}:bind_failed:{observed}")
 
 
 def _type_into(page: Any, field: Any, text: str, delay_ms: int) -> None:

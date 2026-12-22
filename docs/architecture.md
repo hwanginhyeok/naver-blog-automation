@@ -629,8 +629,10 @@ engagement action `planned` | `done` | `skipped`.
   attempts guard **per target comment** `(post_url, comment_id)`, `comments.lock`
   (`comment_lock_busy`), **select the target comment first** (`select_reply_target(page,
   comment_id)`: open the comment panel, find `li.u_cbox_comment` whose class is `__comment_<id>`,
-  click its `a.u_cbox_btn_reply` with a JS click fallback; missing target refuses
-  `comment_target_not_found` before typing). Compose focuses the visible contenteditable
+  click its `a.u_cbox_btn_reply` with a JS click fallback and wait until that reply field
+  is bound to the id. If it does not bind, pause briefly, re-find the button, and click once
+  more with the same wait. Only then a missed bind refuses `comment_target_not_found`
+  (`bind_failed`) before typing). Compose focuses the visible contenteditable
   `div.u_cbox_text` whose id contains `__reply_textarea_<id>` with `Locator.focus()` (JS `focus()`
   if that fails) and does not pointer-click or `fill()` the field: a `.u_cbox_guide` overlay
   intercepts those hits. Typing keeps the same insertText delay and leading emoji split as the

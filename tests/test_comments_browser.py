@@ -554,3 +554,30 @@ def test_detached_reply_without_parent_is_unknown(page, tmp_path, cfg_factory):
     assert record["posted_comment_id"] is None
     assert "reply_target_mismatch" in record["error"]
     assert "observed=''" in record["error"]
+
+
+def _instant_bind(monkeypatch):
+    monkeypatch.setattr(comments_mod, "_BIND_WAIT_MS", 0)
+    monkeypatch.setattr(comments_mod, "_BIND_RETRY_PAUSE_MS", 0)
+
+
+def test_late_bind_reply_textarea_appears_on_second_click(page, monkeypatch):
+    _instant_bind(monkeypatch)
+    page.goto(_url(late_bind="1"))
+    select_reply_target(page, "100")
+    assert comment_readback(page)["reply_to_comment_id"] == "100"
+    mock = page.evaluate("window.__mock")
+    assert mock["replyClicks"] == 2
+    assert mock["submitClicks"] == 0
+
+
+def test_never_bind_reply_refuses_after_second_click(page, monkeypatch):
+    _instant_bind(monkeypatch)
+    page.goto(_url(never_bind="1"))
+    with pytest.raises(CommentError) as exc:
+        select_reply_target(page, "100")
+    assert exc.value.reason == "comment_target_not_found"
+    assert exc.value.detail == "100:bind_failed:"
+    mock = page.evaluate("window.__mock")
+    assert mock["replyClicks"] == 2
+    assert not mock["replyTarget"]

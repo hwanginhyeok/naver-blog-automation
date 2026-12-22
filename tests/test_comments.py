@@ -1282,3 +1282,98 @@ def test_parent_mismatch_after_submit_stays_unknown(cfg_factory, tmp_path, monke
                 page, draft, approval, cfg, state, delay_ms=0, submit_timeout_ms=0
             )
     assert exc.value.reason == "comment_outcome_unknown"
+
+
+class _BindPage:
+    def __init__(self):
+        self.waits: list[int] = []
+
+    def wait_for_timeout(self, ms):
+        self.waits.append(ms)
+
+
+class _ReplyButton:
+    def __init__(self, state: dict):
+        self.state = state
+
+    def click(self, timeout=None):
+        self.state["clicks"] += 1
+
+    def evaluate(self, script):
+        raise AssertionError(script)
+
+
+class _ReplyLocator:
+    def __init__(self, state: dict, *, count: int = 1):
+        self.state = state
+        self._count = count
+
+    def count(self):
+        return self._count
+
+    @property
+    def first(self):
+        return _ReplyButton(self.state)
+
+
+class _ReplyRoot:
+    def __init__(self, state: dict, *, count: int = 1):
+        self.state = state
+        self._count = count
+
+    def locator(self, selector):
+        assert "u_cbox_btn_reply" in selector
+        return _ReplyLocator(self.state, count=self._count)
+
+
+def _bind_state(monkeypatch, *, bound_after: int | None):
+    monkeypatch.setattr(comments_mod, "_BIND_WAIT_MS", 0)
+    monkeypatch.setattr(comments_mod, "_BIND_RETRY_PAUSE_MS", 0)
+    monkeypatch.setattr(comments_mod, "_open_comments", lambda scope: None)
+    state = {"clicks": 0, "finds": 0}
+
+    def find(scope, cid):
+        state["finds"] += 1
+        assert cid == "100"
+        return object()
+
+    monkeypatch.setattr(comments_mod, "_find_comment_item", find)
+    monkeypatch.setattr(comments_mod, "_own_box", lambda node: _ReplyRoot(state))
+
+    def target(scope):
+        if bound_after is not None and state["clicks"] >= bound_after:
+            return "100"
+        return ""
+
+    monkeypatch.setattr(comments_mod, "_reply_target_on_scope", target)
+    return state
+
+
+def test_select_reply_target_binds_on_second_click(monkeypatch):
+    state = _bind_state(monkeypatch, bound_after=2)
+    page = _BindPage()
+    comments_mod.select_reply_target(page, "100")
+    assert state["clicks"] == 2
+    assert state["finds"] == 2
+    assert page.waits == [0]
+
+
+def test_select_reply_target_refuses_when_still_unbound(monkeypatch):
+    state = _bind_state(monkeypatch, bound_after=None)
+    page = _BindPage()
+    with pytest.raises(CommentError) as exc:
+        comments_mod.select_reply_target(page, "100")
+    assert exc.value.reason == "comment_target_not_found"
+    assert exc.value.detail == "100:bind_failed:"
+    assert state["clicks"] == 2
+    assert state["finds"] == 2
+    assert page.waits == [0]
+
+
+def test_select_reply_target_skips_click_when_already_bound(monkeypatch):
+    state = _bind_state(monkeypatch, bound_after=0)
+    page = _BindPage()
+    comments_mod.select_reply_target(page, "100")
+    assert state["clicks"] == 0
+    assert state["finds"] == 0
+    assert page.waits == []
