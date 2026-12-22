@@ -19,8 +19,10 @@
     .se-module-text.se-cite, .se-module-text.se-caption { color: #555; font-size: 13px; margin-top: 4px; }
     .se-component.se-table table { border-collapse: collapse; }
     .se-component.se-table td { border: 1px solid #aaa; min-width: 60px; min-height: 20px; padding: 2px 4px; }
-    .se-cell-controlbar-column, .se-cell-controlbar-row { display: flex; gap: 4px; margin-top: 4px; }
+    .se-cell-controlbar-column, .se-cell-controlbar-row { position: relative; display: flex; gap: 4px; margin-top: 4px; }
     .se-cell-select-button, .se-cell-add-button { min-width: 18px; min-height: 18px; }
+    .se-cell-size-controlbar-height { position: absolute; inset: 0; z-index: 2; }
+    .se-cell-size-button { display: block; width: 100%; height: 100%; padding: 0; }
     .se-component.se-image img { max-width: 240px; display: block; }
     .se-image-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
     .se-component.se-horizontalLine hr { border: none; border-top: 1px solid #999; margin: 12px 0; }
@@ -539,6 +541,17 @@
         bar.insertBefore(select, add);
       });
       bar.appendChild(add);
+      var cover = document.createElement("div");
+      cover.className = "se-cell-size-controlbar-height";
+      var sizeButton = document.createElement("button");
+      sizeButton.type = "button";
+      sizeButton.className = "se-cell-size-button";
+      sizeButton.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      cover.appendChild(sizeButton);
+      bar.appendChild(cover);
       return bar;
     }
 

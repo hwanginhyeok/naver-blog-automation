@@ -1022,13 +1022,19 @@ def _table_shape(table: Any) -> tuple[int, int]:
     return row_count, rows.first.locator(SELECTORS["table_cell"]).count()
 
 
+def _js_click(locator: Any, page: Any, delay_ms: int) -> None:
+    # .se-cell-size-button covers these controls and swallows pointer clicks.
+    locator.evaluate("element => element.click()")
+    page.wait_for_timeout(min(delay_ms, 100))
+
+
 def _delete_table_axis(page: Any, table: Any, axis: str, delay_ms: int) -> None:
     key = "table_row_select" if axis == "row" else "table_column_select"
     selector = SELECTORS[key]
     buttons = table.locator(selector)
     if buttons.count() == 0:
         raise PublishError("editor_control_missing", selector)
-    buttons.last.click()
+    _js_click(buttons.last, page, delay_ms)
     # One Delete on the selected extra row/column. Backspace is not used:
     # a second Delete on an empty selection removes the whole table.
     page.keyboard.press("Delete")
@@ -1041,8 +1047,7 @@ def _add_table_axis(page: Any, table: Any, axis: str, delay_ms: int) -> None:
     buttons = table.locator(selector)
     if buttons.count() == 0:
         raise PublishError("editor_control_missing", selector)
-    buttons.last.click()
-    page.wait_for_timeout(min(delay_ms, 100))
+    _js_click(buttons.last, page, delay_ms)
 
 
 def _resize_table(page: Any, rows: int, cols: int, delay_ms: int):
