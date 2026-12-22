@@ -113,7 +113,7 @@ Cross-cutting support code: `config.py` (load and precedence), `models.py` (sche
 1. Offline first: `uv run pytest -q`, `uv run ruff check .`, `python3 scripts/check_blocks.py`, `uv run naver-blog selfcheck` (and `--json`).
 2. Live checks only on the operator's own blog, from the operator's machine, never from a worker session: `selfcheck --live`, `login-check`, then `publish <post_id> --rehearse` before `publish`. Leave visibility private. Delete the test post when the check is done. Do not rehearse repeatedly while an unsaved draft is open.
 3. A worker does not run live CDP, does not publish, and does not post comments against Naver.
-4. Public publishing, non-text editor blocks, comments, exposure, and growth have no live result beyond the single 2026-12-21 private title-and-text publish plus verify. Do not document a newer live pass unless a recorded run exists.
+4. Live results on record: 2026-12-21 private title-and-text publish + verify, and 2026-12-22 on an Oracle Cloud A1 server (`selfcheck --live`, `login-check`, private two-paragraph text publish + verify after two real-editor fixes, read-only exposure rank). Public publishing, non-text editor blocks (heading/quotation/table/divider/image controls are mock-only and fail closed), live comment DOM, and live growth/persona LLM calls have no live result. See docs/live-demo.md. Do not document a newer live pass unless a recorded run exists.
 
 ## State, config, secrets
 
