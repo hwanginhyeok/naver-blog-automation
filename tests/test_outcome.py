@@ -505,3 +505,74 @@ def test_read_via_driver_falls_back_to_outer_page_tags():
         None,
     )
     assert empty["tags"] == []
+
+
+class _LateOuterTagPage(_FakePage):
+    def __init__(self, early_html, late_html, frame_html, appear_on_call):
+        super().__init__([early_html, frame_html])
+        self.early_html = early_html
+        self.late_html = late_html
+        self.appear_on_call = appear_on_call
+        self.content_calls = 0
+        self.waits = []
+
+    def content(self):
+        self.content_calls += 1
+        if self.content_calls >= self.appear_on_call:
+            return self.late_html
+        return self.early_html
+
+    def wait_for_timeout(self, ms):
+        self.waits.append(ms)
+
+
+def test_read_via_driver_polls_outer_tags_until_they_appear():
+    from naver_blog_automation.outcome import _OUTER_TAG_ATTEMPTS, _read_via_driver
+
+    early = "<html><body><div>shell</div></body></html>"
+    late = (
+        "<html><body>"
+        '<a class="itemTagfont" href="/PostListByTagName.naver?blogId=example&tagName=x">'
+        "#예시태그</a></body></html>"
+    )
+    frame = (
+        '<html><body><div class="se-main-container">'
+        '<div class="se-title-text">제목</div>'
+        '<p class="se-text-paragraph">문단</p></div></body></html>'
+    )
+    page = _LateOuterTagPage(early, late, frame, appear_on_call=3)
+    parsed = _read_via_driver(page, None)
+    assert parsed["tags"] == ["예시태그"]
+    assert parsed["title"] == "제목"
+    assert page.content_calls == 3
+    assert page.waits == [250, 250]
+
+    tagless = _LateOuterTagPage(early, early, frame, appear_on_call=10_000)
+    assert _read_via_driver(tagless, None)["tags"] == []
+    assert tagless.content_calls == _OUTER_TAG_ATTEMPTS
+
+    once = _LateOuterTagPage(early, late, frame, appear_on_call=2)
+    once.wait_for_timeout = None
+    assert _read_via_driver(once, None)["tags"] == []
+    assert once.content_calls == 1
+
+
+def test_read_via_driver_skips_goto_when_same_post_is_open():
+    from naver_blog_automation.outcome import _read_via_driver
+
+    page = _FakePage(["<html><body>shell</body></html>", PRIVATE_FRAME_HTML])
+    page.url = "https://blog.naver.com/demo-blog/1"
+    _read_via_driver(page, "https://blog.naver.com/demo-blog/1#top")
+    assert page.calls == []
+
+    page.calls.clear()
+    page.url = "https://blog.naver.com/PostView.naver?blogId=demo-blog&logNo=1"
+    _read_via_driver(page, "https://blog.naver.com/demo-blog/1")
+    assert page.calls == []
+
+    page.calls.clear()
+    page.url = "https://blog.naver.com/demo-blog/2"
+    _read_via_driver(page, "https://blog.naver.com/demo-blog/1")
+    assert page.calls == [
+        ("https://blog.naver.com/demo-blog/1", {"wait_until": "domcontentloaded"})
+    ]

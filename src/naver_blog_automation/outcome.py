@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -100,6 +100,9 @@ COMPONENT_SEQUENCE_KINDS = {
 
 CONTENT_FRAME_CLASSES = ("se-main-container", "se-title-text")
 CONTENT_FRAME_TIMEOUT_MS = 12000
+# Outer PostView tag anchors can render just after the content frame.
+_OUTER_TAG_ATTEMPTS = 8
+_OUTER_TAG_POLL_MS = 250
 
 
 def _clean_text(node: Any) -> str:
@@ -468,6 +471,54 @@ def _find_content_frame(
         waited += poll_ms
 
 
+def _post_identity(url: str) -> tuple[str, str] | None:
+    parts = urlsplit(str(url).strip())
+    query = parse_qs(parts.query)
+    log_no = (query.get("logNo") or [""])[0]
+    blog_id = (query.get("blogId") or [""])[0]
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if not log_no and segments and segments[-1].isdigit():
+        log_no = segments[-1]
+        if not blog_id and len(segments) >= 2:
+            blog_id = segments[-2]
+    if not log_no:
+        return None
+    return blog_id, log_no
+
+
+def _already_open(target: Any, url: str) -> bool:
+    current = getattr(target, "url", None)
+    if not isinstance(current, str) or not current or not url:
+        return False
+    if current.split("#", 1)[0].rstrip("/") == str(url).split("#", 1)[0].rstrip("/"):
+        return True
+    left = _post_identity(current)
+    right = _post_identity(url)
+    return bool(left and right and left == right)
+
+
+def _outer_page_tags(target: Any, frame_html: str) -> list[str]:
+    outer_html = target.content() or ""
+    if not outer_html or outer_html == frame_html:
+        return []
+    return list(parse_post_html(outer_html).get("tags") or [])
+
+
+def _poll_outer_tags(target: Any, frame_html: str) -> list[str]:
+    sleeper = getattr(target, "wait_for_timeout", None)
+    attempts = _OUTER_TAG_ATTEMPTS if callable(sleeper) else 1
+    tags: list[str] = []
+    for index in range(attempts):
+        tags = _outer_page_tags(target, frame_html)
+        if tags or index + 1 == attempts or not callable(sleeper):
+            return tags
+        try:
+            sleeper(_OUTER_TAG_POLL_MS)
+        except Exception:
+            return tags
+    return tags
+
+
 def wait_for_post_content_frame(
     page: Any, *, timeout_ms: int = CONTENT_FRAME_TIMEOUT_MS
 ) -> Any:
@@ -489,20 +540,18 @@ def _read_via_driver(driver: Any, url: str | None, *, default_visibility: str = 
         if page is not None and hasattr(page, "goto") and hasattr(page, "content"):
             target = page
     if hasattr(target, "goto") and hasattr(target, "content"):
-        if url:
+        # A second goto restarts the page and the outer-tag race.
+        if url and not _already_open(target, url):
             target.goto(url, wait_until="domcontentloaded")
         html = ""
         if hasattr(target, "frames"):
             _frame, html = _find_content_frame(target)
         if html:
             observed = parse_post_html(html, default_visibility=default_visibility)
-            # The content frame omits outer PostView tag anchors.
             if not observed.get("tags"):
-                outer_html = target.content() or ""
-                if outer_html and outer_html != html:
-                    outer_tags = parse_post_html(outer_html).get("tags") or []
-                    if outer_tags:
-                        observed["tags"] = list(outer_tags)
+                outer_tags = _poll_outer_tags(target, html)
+                if outer_tags:
+                    observed["tags"] = outer_tags
             return observed
         return parse_post_html(target.content(), default_visibility=default_visibility)
     for name in ("read", "read_post", "observe", "fetch", "readback"):
