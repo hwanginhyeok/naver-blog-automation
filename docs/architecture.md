@@ -628,3 +628,59 @@ engagement action `planned` | `done` | `skipped`.
 - Verification status: v0.2 additions are verified against local fixtures and mock pages only
   (`tests/fixtures/mock_comment.html`, recorded search HTML); selectors and live Naver comment
   submission/search pages remain unverified until rehearsed on the operator's own blog.
+
+## 13. Capability self-check and login-check
+
+Two read-only commands sit on top of the existing blocks. They do not publish, type, click,
+navigate to a login form, or write the configured home.
+
+`naver-blog selfcheck [--live] [--json]` calls `ops.selfcheck(cfg, state, *, live=False, driver=None, http=None)`.
+The return value is:
+
+```json
+{"version": "<package version>", "live": false, "ok": true, "checks": [
+  {"block": "collectors", "name": "parse", "status": "ok", "detail": "..."}
+]}
+```
+
+`status` is `ok`, `fail`, `skip`, or `info`. `ok` is true only when no check is `fail`.
+Human output prints one line per check (`✓ ok`, `✗ fail`, `△ skip`, `· info`) and a `summary:` line.
+`--json` prints only that object. The process exits 0 when `ok` is true, else 1.
+
+Offline (the default) is hermetic. Every capability block runs a real function against an inline
+fixture or a private temporary home: collectors parse, topics score/pick, content prompt plus
+JSON validation, verify, media HTML, gate digest/approve, compose (including `link_card` refusal),
+publish selector table and pure `login_state`/`assert_target`, outcome HTML parse, persona extract
+plus leak guard and slice, comments classify/queue/approve/caps, exposure rank, growth
+import/snapshot/report, engagement vet/plan, state migrate/insert/query, schedule text, notify
+no-op, doctor with an injected HTTP error, and CLI parser/`--version`. `review_place` is `info`.
+An unset `OPENROUTER_API_KEY` is `skip`. CDP, target, and login are `skip` offline. Nothing is
+written under `NAVER_BLOG_HOME`. The command works before `init`.
+
+`--live` keeps those checks and adds read-only diagnostics for the real config file, sources file,
+and state file (SQLite opened with `mode=ro`; a missing file is `skip`). CDP reachability uses
+`_check_cdp`. When that succeeds and no driver was injected, the command attaches with
+`browser.attach` (a new blank tab), loads `editor_url(blog_id)` on that tab as a read-only page
+load, then checks `assert_target` and `login_state`, then closes the tab. An injected driver is
+not navigated. Unreachable CDP, `needs_login`, and a target mismatch are `fail` (`ok` false). It
+never attaches when the endpoint is not loopback. A placeholder blog id skips the target check.
+
+`naver-blog login-check [--json]` calls `ops.login_check(cfg, *, driver=None, http=None)`.
+It requires a loopback `cdp_endpoint`, then either uses an injected driver or checks CDP and
+attaches. When it attaches its own tab, it loads the same editor URL read-only before reading
+the session or the target. `login_state` is read first. `needs_login` returns without a target
+match. `logged_in` also requires `assert_target`. The attached tab is closed. An injected driver
+is not navigated. Human lines are `logged_in <blog_id>`, `needs_login <blog_id>`, or
+`error: <reason>`. JSON is
+`{"ok": true|false, "state": "logged_in"|"needs_login"|"error", "blog_id": "...", "detail": "..."}`.
+Exit 0 only when `state` is `logged_in` and the target matched. Expected failures do not traceback.
+
+These commands never navigate to a login form. On a tab they opened themselves they load the blog
+editor URL (`editor_url`, `https://blog.naver.com/<blog_id>/postwrite`) read-only and use that
+page for the target and session read. There are no clicks, no typing, no publish, and no state
+writes.
+
+Coverage: `tests/test_selfcheck.py` (hermetic CLI, JSON schema, forced failure, live
+logged-in/needs-login/mismatch/unreachable, owned-tab editor load) and `tests/test_ops.py`
+(login-check injected driver with no navigation, unreachable CDP does not attach, and no writes
+to the caller state). Live Naver is not contacted.

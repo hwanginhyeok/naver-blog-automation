@@ -8,6 +8,7 @@ import sys
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -61,7 +62,7 @@ from .llm import LLMError
 from .media import render_cover, render_preview
 from .models import PublishAttempt, Source, Topic, utc_now_iso
 from .notify import notify
-from .ops import doctor, stats
+from .ops import doctor, format_selfcheck, login_check, selfcheck, stats
 from .persona import (
     PersonaError,
     extract_from_files,
@@ -227,6 +228,36 @@ def cmd_doctor(args) -> int:
         symbol = "✓" if check.ok else ("△" if check.skipped else "✗")
         print(f"{symbol}\t{check.name}\t{check.detail}")
     return 0 if all(check.ok or check.skipped for check in checks) else 1
+
+
+def cmd_selfcheck(args) -> int:
+    cfg = load_config()
+    report = selfcheck(
+        cfg,
+        SimpleNamespace(path=cfg.state_path),
+        live=bool(getattr(args, "live", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(format_selfcheck(report))
+    return 0 if report["ok"] else 1
+
+
+def cmd_login_check(args) -> int:
+    cfg = load_config()
+    result = login_check(cfg)
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    state = result.get("state")
+    if state == "logged_in":
+        print(f"logged_in {result.get('blog_id') or ''}")
+    elif state == "needs_login":
+        print(f"needs_login {result.get('blog_id') or ''}")
+    else:
+        print(f"error: {result.get('detail') or 'error'}")
+    return 0 if result["ok"] else 1
 
 
 def cmd_sources_list(args) -> int:
@@ -1525,6 +1556,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="check config, env, state and CDP endpoint").set_defaults(
         func=cmd_doctor
     )
+    selfcheck_parser = sub.add_parser("selfcheck", help="hermetic capability self-check")
+    selfcheck_parser.add_argument(
+        "--live",
+        action="store_true",
+        help="read-only config, state and CDP diagnostics",
+    )
+    selfcheck_parser.add_argument("--json", action="store_true")
+    selfcheck_parser.set_defaults(func=cmd_selfcheck)
+    login_check_parser = sub.add_parser(
+        "login-check", help="read-only login and target check; never types credentials"
+    )
+    login_check_parser.add_argument("--json", action="store_true")
+    login_check_parser.set_defaults(func=cmd_login_check)
 
     sources = sub.add_parser("sources", help="source registry commands")
     sources_sub = sources.add_subparsers(dest="sources_command", required=True)
