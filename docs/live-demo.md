@@ -102,6 +102,15 @@
 - 댓글 입력란은 안내 오버레이가 포인터 클릭을 가로채므로 포커스로 입력하고, 등록 버튼은 요소 클릭으로
   한 번 누릅니다. 댓글이 없는 글에서는 두 번째 `a.btn_comment`(댓글 쓰기)가 입력 폼을 엽니다.
 
+### 리뷰 보강과 재검증
+
+- 이미지 캡션을 편집기 되읽기와 PostView 되읽기 비교에 포함했습니다(캡션이 다르거나 빠지면 mismatch).
+- 댓글 게시·검증은 새 답글의 부모 댓글(`parentCommentNo`/중첩 부모)이 의도한 대상 댓글인지도 확인합니다.
+- 답글 버튼 바인딩이 첫 클릭에서 늦게 붙는 경우를 위해 한 번만 다시 찾아 클릭합니다.
+- 같은 날 재실행: 비공개 전 블록 글(attempt `att-813dbcd61ce8`) `publish` -> `verify` verified, 삭제;
+  공개 테스트 글의 자기 댓글에 대한 답글(attempt `catt-6396e83debfd`) `verify` verified(대상 부모 확인 포함),
+  공개 글과 댓글·답글 삭제.
+
 ## English (short)
 
 On 2026-12-22 the v0.3 kit ran on an always-on Oracle Cloud A1 server (Ubuntu 24.04) against a
