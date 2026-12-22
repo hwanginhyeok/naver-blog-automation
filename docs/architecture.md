@@ -665,30 +665,42 @@ no-op, doctor with an injected HTTP error, and CLI parser/`--version`. `review_p
 An unset `OPENROUTER_API_KEY` is `skip`. CDP, target, and login are `skip` offline. Nothing is
 written under `NAVER_BLOG_HOME`. The command works before `init`.
 
-`--live` keeps those checks and adds read-only diagnostics for the real config file, sources file,
-and state file (SQLite opened with `mode=ro`; a missing file is `skip`). CDP reachability uses
+`--live` keeps those checks and adds diagnostics for the real config file, sources file, and
+state file (SQLite opened with `mode=ro`; a missing file is `skip`). CDP reachability uses
 `_check_cdp`. When that succeeds and no driver was injected, the command attaches with
-`browser.attach` (a new blank tab), loads `editor_url(blog_id)` on that tab as a read-only page
-load, then checks `assert_target` and `login_state`, then closes the tab. An injected driver is
-not navigated. Unreachable CDP, `needs_login`, and a target mismatch are `fail` (`ok` false). It
-never attaches when the endpoint is not loopback. A placeholder blog id skips the target check.
+`browser.attach` (a new blank tab), loads `editor_url(blog_id)` on that tab as a normal page GET,
+and waits up to ~10 s (polling ~200 ms) for a visible SmartEditor anchor (`SELECTORS` keys
+`body_root` `.se-content` or `title_click` `.se-documentTitle .se-title-text`). That wait is
+reported as `publish.editor_ready` (`ok`, or `fail` with detail `editor_not_ready`); when it
+fails, `target_blog` and `login` are `skip` with detail `editor not ready` and `ok` is false.
+When the editor is ready, it checks `assert_target` and `login_state`, then closes the tab. An
+injected driver is not navigated and does not run the editor-ready wait. Unreachable CDP,
+`needs_login`, and a target mismatch are `fail` (`ok` false). It never attaches when the
+endpoint is not loopback. A placeholder blog id skips the target check.
 
 `naver-blog login-check [--json]` calls `ops.login_check(cfg, *, driver=None, http=None)`.
 It requires a loopback `cdp_endpoint`, then either uses an injected driver or checks CDP and
-attaches. When it attaches its own tab, it loads the same editor URL read-only before reading
-the session or the target. `login_state` is read first. `needs_login` returns without a target
-match. `logged_in` also requires `assert_target`. The attached tab is closed. An injected driver
-is not navigated. Human lines are `logged_in <blog_id>`, `needs_login <blog_id>`, or
+attaches. When it attaches its own tab, it loads the same editor URL (a normal GET, no clicks or
+typing) before reading the session or the target. `login_state` is read first; `needs_login`
+returns without a target match. A `logged_in` session still requires `assert_target`, and on an
+owned tab it also requires a visible editor anchor within the bounded ~10 s wait; timeout returns
+state `error` with detail `editor_ready_timeout` instead of `logged_in`. The attached tab is
+closed. An injected driver is not navigated and does not run the editor-ready wait. Human lines
+are `logged_in <blog_id>`, `needs_login <blog_id>`, or
 `error: <reason>`. JSON is
 `{"ok": true|false, "state": "logged_in"|"needs_login"|"error", "blog_id": "...", "detail": "..."}`.
 Exit 0 only when `state` is `logged_in` and the target matched. Expected failures do not traceback.
 
 These commands never navigate to a login form. On a tab they opened themselves they load the blog
-editor URL (`editor_url`, `https://blog.naver.com/<blog_id>/postwrite`) read-only and use that
-page for the target and session read. There are no clicks, no typing, no publish, and no state
-writes.
+editor URL (`editor_url`, `https://blog.naver.com/<blog_id>/postwrite`) before reading the target
+and session. "Read-only" here means the kit performs no clicks, typing, publish, or state writes;
+the page load is a normal GET, and a live page itself may keep its own autosave state. `target
+matched` means the configured blog id matches the loaded page/URL (or page DOM) and does not by
+itself prove edit permission; live `login-check` and `selfcheck --live` require the editor anchor
+to load before reporting `logged_in`.
 
 Coverage: `tests/test_selfcheck.py` (hermetic CLI, JSON schema, forced failure, live
-logged-in/needs-login/mismatch/unreachable, owned-tab editor load) and `tests/test_ops.py`
-(login-check injected driver with no navigation, unreachable CDP does not attach, and no writes
-to the caller state). Live Naver is not contacted.
+logged-in/needs-login/mismatch/unreachable, owned-tab editor load, owned editor-ready timeout and
+delayed-ready paths) and `tests/test_ops.py` (login-check injected driver with no navigation,
+owned login-check editor-ready timeout and delayed-ready paths, unreachable CDP does not attach,
+and no writes to the caller state). Live Naver is not contacted.

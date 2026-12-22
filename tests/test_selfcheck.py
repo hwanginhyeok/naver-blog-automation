@@ -33,14 +33,28 @@ class _Page:
         *,
         login_form: bool = False,
         land_on: str | None = None,
+        editor_ready: bool = True,
+        editor_after: int | None = None,
     ) -> None:
         self.url = url
         self.login_form = login_form
         self.land_on = land_on
+        self.editor_ready = editor_ready
+        self.editor_after = editor_after
+        self.polls = 0
         self.gotos: list[str] = []
 
     def locator(self, selector: str) -> _Locator:
-        return _Locator("password" in selector and self.login_form)
+        if "password" in selector:
+            return _Locator(self.login_form)
+        if selector == ".se-content":
+            if self.editor_after is not None and self.polls >= self.editor_after:
+                return _Locator(True)
+            return _Locator(self.editor_ready)
+        return _Locator(False)
+
+    def wait_for_timeout(self, _timeout_ms: int = 0) -> None:
+        self.polls += 1
 
     def goto(self, url: str, **_kwargs: object) -> None:
         self.gotos.append(url)
@@ -208,6 +222,44 @@ def test_selfcheck_owned_driver_loads_editor(cfg_factory, monkeypatch):
     assert found["publish", "login"]["status"] == "ok"
 
 
+def test_selfcheck_owned_driver_requires_editor_ready(cfg_factory, monkeypatch):
+    cfg = cfg_factory(blog_id="demo-blog", cdp_endpoint="http://127.0.0.1:9222")
+    monkeypatch.setattr(
+        "naver_blog_automation.ops._check_cdp",
+        lambda *_args, **_kwargs: Check("cdp_endpoint", True, "reachable 127.0.0.1:9222"),
+    )
+
+    def run(page: _Page) -> dict:
+        class _Tab:
+            def __init__(self) -> None:
+                self.page = page
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr("naver_blog_automation.browser.attach", lambda _endpoint: _Tab())
+        return selfcheck(cfg, SimpleNamespace(path=cfg.state_path), live=True)
+
+    page = _Page("about:blank", editor_ready=False)
+    report = run(page)
+    assert report["ok"] is False
+    found = _by_name(report)
+    assert found["publish", "editor_ready"]["status"] == "fail"
+    assert found["publish", "editor_ready"]["detail"] == "editor_not_ready"
+    assert found["publish", "target_blog"]["status"] == "skip"
+    assert found["publish", "login"]["status"] == "skip"
+    assert 0 < page.polls <= 50
+
+    ready = _Page("about:blank", editor_ready=False, editor_after=1)
+    report = run(ready)
+    assert report["ok"] is True
+    found = _by_name(report)
+    assert found["publish", "editor_ready"]["status"] == "ok"
+    assert found["publish", "target_blog"]["status"] == "ok"
+    assert found["publish", "login"]["status"] == "ok"
+    assert ready.polls == 1
+
+
 def test_selfcheck_live_unreachable_does_not_attach(cfg_factory, monkeypatch):
     cfg = cfg_factory(blog_id="demo-blog", cdp_endpoint="http://127.0.0.1:9222")
     monkeypatch.setattr(
@@ -293,4 +345,53 @@ def test_login_check_cli_json_and_human(temp_home, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["state"] == "error"
     assert payload["detail"] == "cdp_endpoint_not_loopback"
+    assert list(temp_home.iterdir()) == []
+
+
+def test_login_check_owned_requires_editor_ready(temp_home, monkeypatch, capsys):
+    monkeypatch.setenv("NAVER_BLOG_ID", "demo-blog")
+    monkeypatch.setenv("NAVER_CDP_ENDPOINT", "http://127.0.0.1:9222")
+    monkeypatch.setattr(
+        "naver_blog_automation.ops._check_cdp",
+        lambda *_args, **_kwargs: Check("cdp_endpoint", True, "reachable 127.0.0.1:9222"),
+    )
+    pages: dict[str, _Page] = {}
+    current: list[_Tab] = []
+
+    class _Tab:
+        def __init__(self, page: _Page) -> None:
+            self.page = page
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def attach(_endpoint: str) -> _Tab:
+        tab = _Tab(pages["page"])
+        current.clear()
+        current.append(tab)
+        return tab
+
+    monkeypatch.setattr("naver_blog_automation.browser.attach", attach)
+
+    never = _Page("about:blank", editor_ready=False)
+    pages["page"] = never
+    assert main(["login-check", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["state"] == "error"
+    assert payload["detail"] == "editor_ready_timeout"
+    assert 0 < never.polls <= 50
+    assert current[0].closed is True
+    assert never.gotos == [editor_url("demo-blog")]
+
+    delayed = _Page("about:blank", editor_ready=False, editor_after=1)
+    pages["page"] = delayed
+    assert main(["login-check", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["state"] == "logged_in"
+    assert payload["blog_id"] == "demo-blog"
+    assert delayed.polls == 1
+    assert current[0].closed is True
     assert list(temp_home.iterdir()) == []
