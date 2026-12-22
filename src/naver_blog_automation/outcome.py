@@ -197,6 +197,29 @@ def _private_marker_visible(soup: Any) -> bool:
     return False
 
 
+# Real PostView tag anchors sit outside .se-main-container, so scan the whole document.
+_TAG_SELECTOR = (
+    ".post_tag a, a[rel=tag], a[rel='tag'], [data-tag], .se-tag, "
+    "a.itemTagfont, a[href*='PostListByTagName']"
+)
+
+
+def _extract_tags(soup: Any) -> list[str]:
+    tags: list[str] = []
+    seen: set[str] = set()
+    for node in soup.select(_TAG_SELECTOR):
+        if node.has_attr("data-tag"):
+            raw = str(node.get("data-tag") or "")
+        else:
+            raw = node.get_text(" ", strip=True)
+        raw = str(raw).lstrip().removeprefix("#")
+        value = normalize_tag(raw)
+        if value and value not in seen:
+            seen.add(value)
+            tags.append(value)
+    return tags
+
+
 def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
     soup = BeautifulSoup(html or "", "html.parser")
     root = (
@@ -324,12 +347,7 @@ def parse_post_html(html: str, *, default_visibility: str = "") -> dict:
         if rows:
             tables.append(rows)
 
-    tags: list[str] = []
-    for node in root.select(".post_tag a, a[rel=tag], a[rel='tag'], [data-tag], .se-tag"):
-        value = node.get("data-tag") if node.has_attr("data-tag") else node.get_text(" ", strip=True)
-        value = normalize_tag(value)
-        if value:
-            tags.append(value)
+    tags = _extract_tags(soup)
 
     visibility = ""
     meta = soup.select_one('meta[name="visibility"]')
@@ -476,9 +494,17 @@ def _read_via_driver(driver: Any, url: str | None, *, default_visibility: str = 
         html = ""
         if hasattr(target, "frames"):
             _frame, html = _find_content_frame(target)
-        if not html:
-            html = target.content()
-        return parse_post_html(html, default_visibility=default_visibility)
+        if html:
+            observed = parse_post_html(html, default_visibility=default_visibility)
+            # The content frame omits outer PostView tag anchors.
+            if not observed.get("tags"):
+                outer_html = target.content() or ""
+                if outer_html and outer_html != html:
+                    outer_tags = parse_post_html(outer_html).get("tags") or []
+                    if outer_tags:
+                        observed["tags"] = list(outer_tags)
+            return observed
+        return parse_post_html(target.content(), default_visibility=default_visibility)
     for name in ("read", "read_post", "observe", "fetch", "readback"):
         method = getattr(driver, name, None)
         if callable(method):
