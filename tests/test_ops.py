@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from naver_blog_automation.ops import Check, _check_cdp, doctor, login_check, selfcheck
+from naver_blog_automation.publish import editor_url
 from naver_blog_automation.state import State
 
 
@@ -149,6 +150,96 @@ def test_login_check_unreachable_does_not_raise(cfg_factory, monkeypatch):
     assert result["state"] == "error"
     assert "unreachable" in result["detail"]
     assert http.urls == ["http://127.0.0.1:9222/json/version"]
+
+
+class _EditorLocator:
+    def __init__(self, visible: bool = False) -> None:
+        self.visible = visible
+
+    def count(self) -> int:
+        return 1 if self.visible else 0
+
+    def nth(self, _index: int) -> _EditorLocator:
+        return self
+
+    def is_visible(self) -> bool:
+        return self.visible
+
+
+class _OwnedPage:
+    def __init__(
+        self,
+        url: str = "about:blank",
+        *,
+        editor_ready: bool = False,
+        editor_after: int | None = None,
+    ) -> None:
+        self.url = url
+        self.editor_ready = editor_ready
+        self.editor_after = editor_after
+        self.polls = 0
+
+    def locator(self, selector: str) -> _EditorLocator:
+        if selector == ".se-content":
+            if self.editor_after is not None and self.polls >= self.editor_after:
+                return _EditorLocator(True)
+            return _EditorLocator(self.editor_ready)
+        return _EditorLocator(False)
+
+    def wait_for_timeout(self, _timeout_ms: int = 0) -> None:
+        self.polls += 1
+
+    def goto(self, url: str, **_kwargs: object) -> None:
+        self.url = url
+
+
+def test_login_check_owned_requires_editor_ready(cfg_factory, monkeypatch):
+    cfg = cfg_factory(blog_id="demo-blog", cdp_endpoint="http://127.0.0.1:9222")
+    monkeypatch.setattr(
+        "naver_blog_automation.ops._check_cdp",
+        lambda *_args, **_kwargs: Check("cdp_endpoint", True, "reachable 127.0.0.1:9222"),
+    )
+    pages: dict[str, _OwnedPage] = {}
+
+    class _Tab:
+        def __init__(self, page: _OwnedPage) -> None:
+            self.page = page
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    tabs: list[_Tab] = []
+
+    def attach(_endpoint: str) -> _Tab:
+        tab = _Tab(pages["page"])
+        tabs.append(tab)
+        return tab
+
+    monkeypatch.setattr("naver_blog_automation.browser.attach", attach)
+
+    never = _OwnedPage(editor_ready=False)
+    pages["page"] = never
+    timeout = login_check(cfg)
+    assert timeout["ok"] is False
+    assert timeout["state"] == "error"
+    assert timeout["detail"] == "editor_ready_timeout"
+    assert 0 < never.polls <= 50
+    assert never.url == editor_url("demo-blog")
+    assert tabs[-1].closed is True
+
+    delayed = _OwnedPage(editor_after=1)
+    pages["page"] = delayed
+    ok = login_check(cfg)
+    assert ok == {
+        "ok": True,
+        "state": "logged_in",
+        "blog_id": "demo-blog",
+        "detail": "matched demo-blog",
+    }
+    assert delayed.polls == 1
+    assert delayed.url == editor_url("demo-blog")
+    assert tabs[-1].closed is True
 
 
 def test_selfcheck_offline_leaves_caller_state_unchanged(cfg_factory, tmp_path):

@@ -564,11 +564,75 @@ def _close_quietly(driver: Any) -> None:
         pass
 
 
+_EDITOR_READY_SELECTORS = ("body_root", "title_click")
+_EDITOR_READY_TIMEOUT_MS = 10_000
+_EDITOR_READY_POLL_MS = 200
+
+
 def _load_owned_editor(page: Any, blog_id: str) -> None:
     """Read-only page load of the target blog editor. No clicks and no typing."""
     from .browser import navigate
 
     navigate(page, editor_url(blog_id))
+
+
+def _locator_is_visible(node: Any) -> bool:
+    is_visible = getattr(node, "is_visible", None)
+    if not callable(is_visible):
+        return True
+    try:
+        return bool(is_visible())
+    except Exception:
+        return False
+
+
+def _editor_anchor_visible(page: Any) -> bool:
+    for key in _EDITOR_READY_SELECTORS:
+        selector = SELECTORS.get(key)
+        if not selector:
+            continue
+        try:
+            locator = page.locator(selector)
+            count = int(locator.count())
+        except Exception:
+            count = 0
+        if count <= 0:
+            continue
+        nth = getattr(locator, "nth", None)
+        for index in range(count):
+            try:
+                node = nth(index) if callable(nth) else locator
+            except Exception:
+                node = locator
+            if _locator_is_visible(node):
+                return True
+    return False
+
+
+def _wait_editor_ready(
+    page: Any,
+    *,
+    timeout_ms: int = _EDITOR_READY_TIMEOUT_MS,
+    poll_ms: int = _EDITOR_READY_POLL_MS,
+) -> bool:
+    if _editor_anchor_visible(page):
+        return True
+    wait = getattr(page, "wait_for_timeout", None)
+    if not callable(wait):
+        return False
+    waited = 0
+    attempts = 0
+    max_attempts = max(1, timeout_ms // poll_ms) if poll_ms > 0 else 1
+    while waited < timeout_ms and attempts < max_attempts:
+        attempts += 1
+        try:
+            wait(poll_ms)
+        except Exception:
+            break
+        waited += poll_ms
+        if _editor_anchor_visible(page):
+            return True
+    return False
 
 
 def _live_target(cfg: Config, page: Any) -> dict:
@@ -632,6 +696,12 @@ def _check_live_browser(ctx: _Ctx) -> list[dict]:
                 checks.append(_skip("publish", "target_blog", "editor page not loaded"))
                 checks.append(_skip("publish", "login", "editor page not loaded"))
                 return checks
+            if not _wait_editor_ready(page):
+                checks.append(_fail("publish", "editor_ready", "editor_not_ready"))
+                checks.append(_skip("publish", "target_blog", "editor not ready"))
+                checks.append(_skip("publish", "login", "editor not ready"))
+                return checks
+            checks.append(_ok("publish", "editor_ready", "editor anchor visible"))
         checks.append(_live_target(ctx.cfg, page))
         checks.append(_live_login(page))
         return checks
@@ -953,7 +1023,9 @@ def selfcheck(
 
     The passed state and cfg.home are not written. Live mode adds read-only
     config/state/CDP diagnostics. An owned attach loads the blog editor URL
-    before target and login; an injected driver is not navigated.
+    and waits for a visible editor anchor (`publish.editor_ready`) before
+    target and login, and skips those checks when the editor is not ready; an
+    injected driver is not navigated and keeps the current checks.
     """
     with tempfile.TemporaryDirectory(prefix="nba-selfcheck-") as tmp:
         home = Path(tmp)
@@ -1029,6 +1101,8 @@ def _login_check_impl(cfg: Config, *, driver: Any = None, http: Any = None) -> d
             assert_target(page, target)
         except PublishError as exc:
             return _login_error(blog_id, exc.detail or exc.reason)
+        if owned is not None and not _wait_editor_ready(page):
+            return _login_error(blog_id, "editor_ready_timeout")
         return {"ok": True, "state": "logged_in", "blog_id": blog_id, "detail": f"matched {blog_id}"}
     finally:
         if owned is not None:
@@ -1038,9 +1112,11 @@ def _login_check_impl(cfg: Config, *, driver: Any = None, http: Any = None) -> d
 def login_check(cfg: Config, *, driver: Any = None, http: Any = None) -> dict:
     """Read-only login and target check.
 
-    An owned attach loads editor_url(blog_id) before the session and target
-    read. An injected driver is not navigated. Never opens a login form, types,
-    clicks, publishes, or writes state.
+    An owned attach loads editor_url(blog_id), reads the session and target,
+    then requires a visible editor anchor within the bounded wait before
+    reporting logged_in. An injected driver is not navigated. Never opens a
+    login form, types, clicks, publishes, or writes state (the editor URL load
+    is a normal GET; the live page may keep its own autosave state).
     """
     blog_id = str(getattr(cfg, "blog_id", "") or "")
     try:
