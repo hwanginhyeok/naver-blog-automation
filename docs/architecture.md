@@ -297,8 +297,13 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
      is `.se-module-text.se-quote .se-text-paragraph`. The cite module
      `.se-module-text.se-cite .se-text-paragraph` is present by default
      (placeholder `출처 입력`); type it only when the block has a source.
+     Enter stays inside the quotation. When another block follows, click
+     `.se-canvas-bottom-button` (본문 추가) to append a focused `se-text`
+     paragraph. Do not press Enter to leave the quote.
    - **Divider.** `div[data-name="insert-horizontal-line"] button.se-insert-horizontal-line-default-toolbar-button`
-     inserts `.se-component.se-horizontalLine` directly. There is no style field.
+     inserts `.se-component.se-horizontalLine` directly and already opens a
+     focused empty `se-text` after it. Click that paragraph. Do not press Enter.
+     There is no style field.
    - **Table.** `button[data-group="documentToolbar"][data-name="table"]` inserts
      a default 3×3 `.se-component.se-table table.se-table-content` with
      `tr.se-tr` / `td.se-cell`. Shrink by clicking the last extra
@@ -308,15 +313,20 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
      times out: `.se-cell-size-button` inside `.se-cell-size-controlbar-height`
      sits on those buttons. Grow the same way with `.se-cell-add-button` (the
      last one appends). Re-count after each step, bounded. Fill `td.se-cell`
-     with a normal click and `keyboard.insert_text`.
+     with a normal click and `keyboard.insert_text`. Insert does not add a
+     trailing paragraph. When another block follows, click
+     `.se-canvas-bottom-button` to append one.
    - **Image.** `button[data-group="documentToolbar"][data-name="image"]` opens
      a native file chooser (`page.expect_file_chooser`, then `set_files`).
      The new `.se-component.se-image img.se-image-resource` starts as a
      `data:` placeholder and becomes `https://…/<filename>?type=…`. Wait up
      to 15 s until that src is `http(s)` (`image_not_ready` on timeout). A
      non-empty caption is typed into
-     `.se-module-text.se-caption .se-text-paragraph`. Alt is not settable and
-     is not compared. Match images by the uploaded file's basename.
+     `.se-module-text.se-caption .se-text-paragraph` after clicking the image
+     (`img.se-image-resource`), which is what makes the caption visible.
+     Insert already opens a focused empty `se-text` after the image; click
+     that paragraph and do not press Enter. Alt is not settable and is not
+     compared. Match images by the uploaded file's basename.
    Known typing quirks to code around:
    - `insertText` followed immediately by Enter can lose the paragraph tail:
      press End, wait `delay_ms` (default 500 ms), then Enter.
@@ -451,8 +461,11 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   newline drop, leading-emoji truncation, Enter cut guard, soft-break paragraph,
   text-format heading conversion, Enter after a heading starts a body
   paragraph and clears the format, quotation option menu plus cite source,
-  divider quick insert, 3×3 table with select+Delete/add resize, image file
-  chooser that swaps a `data:` src for an `https` src plus a caption field,
+  divider quick insert with a trailing empty text, 3×3 table with
+  select+Delete/add resize and no trailing text, `.se-canvas-bottom-button`
+  appending a text component, quotation Enter staying inside the quote,
+  image file chooser that swaps a `data:` src for an `https` src, and a
+  caption that stays hidden until the image is clicked,
   top-bar publish open, publish
   layer with `#tag-input`/`#radio_time1`/visibility radios/labels/category,
   in-layer commit, confirm popup, restore prompt `.se-popup-alert-confirm`,

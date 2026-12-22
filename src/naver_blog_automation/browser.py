@@ -52,6 +52,7 @@ SELECTORS = {
         'div[data-name="insert-horizontal-line"] '
         "button.se-insert-horizontal-line-default-toolbar-button"
     ),
+    "canvas_bottom_button": ".se-canvas-bottom-button",
     # Top bar and publish layer anchors.
     "publish_open": '[data-click-area="tpb.publish"]',
     "publish_commit": '[data-click-area="tpb*i.publish"]',

@@ -610,6 +610,12 @@ def _refocus_body_paragraph(page: Any) -> None:
         area.first.click()
 
 
+def _click_canvas_bottom(page: Any, delay_ms: int) -> None:
+    button = _require_control(page, SELECTORS["canvas_bottom_button"])
+    button.first.click()
+    page.wait_for_timeout(min(delay_ms, 100))
+
+
 # Keep a JS backslash-n escape. A real newline here is a SyntaxError, and the
 # old inner_text fallback then kept the .se-placeholder hint.
 _PLACEHOLDER_TEXT_JS = (
@@ -935,7 +941,8 @@ def _compose_quotation(page: Any, block: dict, delay_ms: int, *, is_last: bool) 
         source_loc.last.click()
         _type_text(page, str(source), delay_ms)
     if not is_last:
-        _finish_block(page, delay_ms)
+        # Enter stays inside the quotation. The bottom button appends the next text.
+        _click_canvas_bottom(page, delay_ms)
 
 
 def _resolve_image_path(block: dict) -> Path:
@@ -999,11 +1006,18 @@ def _compose_image(page: Any, block: dict, delay_ms: int) -> None:
         raise PublishError("image_not_ready", src[:120])
     caption = str(block.get("caption") or "").strip()
     if caption:
+        # The caption paragraph has no height until the image is selected.
+        image = module.locator("img.se-image-resource, img")
+        if image.count() == 0:
+            raise PublishError("editor_control_missing", SELECTORS["image_resource"])
+        image.first.click()
+        page.wait_for_timeout(min(delay_ms, 100))
         caption_loc = module.locator(SELECTORS["image_caption"])
         if caption_loc.count() == 0:
             raise PublishError("editor_control_missing", SELECTORS["image_caption"])
         caption_loc.first.click()
         _type_text(page, caption, delay_ms)
+    # The editor already opened a focused empty se-text after the image.
     _refocus_body_paragraph(page)
 
 
@@ -1081,7 +1095,7 @@ def _resize_table(page: Any, rows: int, cols: int, delay_ms: int):
     )
 
 
-def _compose_table(page: Any, block: dict, delay_ms: int) -> None:
+def _compose_table(page: Any, block: dict, delay_ms: int, *, is_last: bool) -> None:
     rows = block["rows"]
     row_count = len(rows)
     col_count = len(rows[0])
@@ -1102,7 +1116,9 @@ def _compose_table(page: Any, block: dict, delay_ms: int) -> None:
             page.keyboard.insert_text(str(cell))
             page.wait_for_timeout(delay_ms)
             cell_index += 1
-    _refocus_body_paragraph(page)
+    if not is_last:
+        # Insert leaves no trailing paragraph. The bottom button appends one.
+        _click_canvas_bottom(page, delay_ms)
 
 
 def _compose_divider(page: Any, delay_ms: int) -> None:
@@ -1110,6 +1126,7 @@ def _compose_divider(page: Any, delay_ms: int) -> None:
     page.wait_for_timeout(min(delay_ms, 100))
     if page.locator(SELECTORS["divider_module"]).count() == 0:
         raise PublishError("editor_control_missing", SELECTORS["divider_module"])
+    # The editor already opened a focused empty se-text after the divider.
     _refocus_body_paragraph(page)
 
 
@@ -1149,7 +1166,7 @@ def compose_in_editor(page: Any, post: dict, *, delay_ms: int = 500) -> None:
         elif btype == "image":
             _compose_image(page, block, delay_ms)
         elif btype == "table":
-            _compose_table(page, block, delay_ms)
+            _compose_table(page, block, delay_ms, is_last=is_last)
         elif btype == "divider":
             _compose_divider(page, delay_ms)
 
