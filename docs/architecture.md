@@ -350,7 +350,9 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    collapse; the stored observed sequence stays one entry per component).
    Compare title, sequence,
    paragraphs (whitespace-normalized, zero-width dropped), headings, image
-   basenames (http(s) src path, not a `data:` placeholder), quotation
+   basenames (http(s) src path, not a `data:` placeholder) and image captions
+   (one per image, whitespace-normalized; placeholder caption text is excluded
+   and an omitted caption is an empty string), quotation
    text/source/style (cite placeholder text is not a source) and table cells
    from `tr.se-tr` / `td.se-cell`. A sequence
    difference refuses `sequence_mismatch`; any mismatch closes the tab without
@@ -403,7 +405,10 @@ After a publish attempt, read the post URL:
   `.se-module-text.se-quote` / `.se-module-text.se-cite` (older
   `.se-quotation-text` / `.se-quotation-source` and plain `blockquote` still
   parse). Table cells stay `td`/`th`, including `td.se-cell`. Image ids are
-  the src basename; a `data:` src is ignored. Detect private visibility only from a
+  the src basename; a `data:` src is ignored. Captions come from
+  `.se-module-text.se-caption` (fallback `.se-image-caption`), aligned with
+  those images; placeholder caption text is excluded and an omitted caption
+  is an empty string. Detect private visibility only from a
   visible short element with exact text `비공개` outside `.se-main-container`;
   absence leaves visibility empty (mismatch, not inferred private).
   Real PostView tags live outside the content container and are read from the
@@ -415,7 +420,7 @@ After a publish attempt, read the post URL:
   A missing or different observation is a mismatch (`visibility_mismatch`,
   `category_mismatch`), never `verified`.
 
-Checks: title, body paragraphs, image count/order, quotations (style/source),
+Checks: title, body paragraphs, image count/order and captions, quotations (style/source),
 table cells, tags, visibility. Save a JSON receipt and screenshot under
 `receipts/<post_id>/`.
 

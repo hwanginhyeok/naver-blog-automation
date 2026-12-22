@@ -129,6 +129,7 @@ def test_compose_and_readback_success(page, tmp_path):
     ]
     assert observed["headings"] == ["소제목"]
     assert observed["images"] == ["cover.png"]
+    assert observed["image_captions"] == [""]
     assert observed["quotations"] == [
         {"style": "line", "text": "인용 문장", "source": "출처 기관"}
     ]
@@ -331,6 +332,7 @@ def test_mixed_post_keeps_block_order(page, tmp_path):
     ]
     assert observed["tables"] == [[["가", "나"], ["다", "라"], ["마", "바"]]]
     assert observed["images"] == ["cover.png"]
+    assert observed["image_captions"] == ["표지 캡션"]
 
 
 def test_compose_all_block_kinds_readback(page, tmp_path):
@@ -377,6 +379,7 @@ def test_compose_all_block_kinds_readback(page, tmp_path):
     assert observed["tables"] == [[["가", "나", "다"], ["1", "2", "3"]]]
     caption = page.locator(".se-module-text.se-caption .se-text-paragraph").inner_text()
     assert caption.strip() == "표지 캡션"
+    assert observed["image_captions"] == ["표지 캡션"]
     src = page.locator("img.se-image-resource").get_attribute("src") or ""
     assert src.startswith("https://")
     assert src.split("?", 1)[0].endswith("/cover.png")
@@ -714,7 +717,10 @@ def test_verify_post_reads_postview_iframe_frame_and_private_marker(
         "category": "",
         "tags": [],
         "visibility": "private",
-        "blocks": [{"type": "text", "text": "문단 하나"}],
+        "blocks": [
+            {"type": "text", "text": "문단 하나"},
+            {"type": "image", "path": "cover.png", "caption": "사진 설명"},
+        ],
     }
     attempt = PublishAttempt(
         attempt_id="att1",
@@ -727,6 +733,8 @@ def test_verify_post_reads_postview_iframe_frame_and_private_marker(
     outcome = verify_post(cfg, post, attempt)
     assert outcome.status == "verified"
     assert outcome.observed["visibility"] == "private"
+    assert outcome.observed["images"] == ["cover.png"]
+    assert outcome.observed["image_captions"] == ["사진 설명"]
     assert outcome.observed["mismatches"] == []
     assert outcome.receipt_path
     assert Path(outcome.receipt_path).parent == cfg.receipts_dir / post["post_id"]
