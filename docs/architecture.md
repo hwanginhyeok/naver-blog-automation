@@ -286,9 +286,10 @@ Learned the hard way from a live Naver SmartEditor ONE; this is normative.
    - **Heading.** Open `button[data-group="propertyToolbar"][data-name="text-format"]`
      and choose the option `[data-role="option"][data-value="sectionTitle"]`.
      That converts the current paragraph in place to
-     `.se-component.se-sectionTitle .se-text-paragraph`; typing appends. Before
-     Enter, reset the same menu to `[data-value="text"]` or the next block is
-     also a heading.
+     `.se-component.se-sectionTitle .se-text-paragraph`; typing appends. End
+     then Enter starts the next `se-text` paragraph and the editor clears the
+     format label itself. Do not choose `[data-value="text"]` again and do not
+     click the heading a second time: that converts the heading back to `se-text`.
    - **Quotation.** Open `div[data-name="insert-quotation"] button[aria-haspopup="true"]`
      and choose `button[data-name="quotation"][data-role="option"]`. Kit style
      `line` maps to `quotation_line` and `corner` to `quotation_corner`
@@ -446,7 +447,8 @@ table cells, tags, visibility. Save a JSON receipt and screenshot under
   Dec-2026 DOM plus the quirks above (`.se-content`, `.se-documentTitle`
   `.se-title-text`, `.se-component.se-text` paragraphs, `.se-placeholder`,
   newline drop, leading-emoji truncation, Enter cut guard, soft-break paragraph,
-  text-format heading conversion, quotation option menu plus cite source,
+  text-format heading conversion, Enter after a heading starts a body
+  paragraph and clears the format, quotation option menu plus cite source,
   divider quick insert, 3×3 table with select+Delete/add resize, image file
   chooser that swaps a `data:` src for an `https` src plus a caption field,
   top-bar publish open, publish

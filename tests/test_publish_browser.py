@@ -253,6 +253,31 @@ def test_unsupported_block_refused_before_typing(page):
     assert page.locator('span[id^="tag-item-"]').count() == 1
 
 
+def test_heading_between_texts_readback(page):
+    post = _post(
+        blocks=[
+            {"type": "text", "text": "앞 문단"},
+            {"type": "heading", "text": "소제목"},
+            {"type": "text", "text": "뒤 문단"},
+        ]
+    )
+    _goto(page)
+    compose_in_editor(page, post, delay_ms=10)
+    observed = editor_readback(page)
+    assert (
+        compare_readback(
+            content_readback(expected_readback(post)),
+            content_readback(observed),
+            include_layer=False,
+        )
+        == []
+    )
+    assert observed["sequence"] == ["text", "heading", "text"]
+    assert observed["paragraphs"] == ["앞 문단", "뒤 문단"]
+    assert observed["headings"] == ["소제목"]
+    assert page.locator(".se-component.se-sectionTitle").count() == 1
+
+
 def test_compose_all_block_kinds_readback(page, tmp_path):
     image = tmp_path / "cover.png"
     image.write_bytes(PNG_1X1)

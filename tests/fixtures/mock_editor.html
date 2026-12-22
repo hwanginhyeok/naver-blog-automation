@@ -326,6 +326,10 @@
         focusEnd(para);
         return;
       }
+      // Enter in a heading starts a body paragraph and clears the format label.
+      if (comp && comp.classList.contains("se-sectionTitle")) {
+        formatMode = "text";
+      }
       var newComp = formatMode === "sectionTitle" ? newHeadingComponent() : newTextComponent();
       if (comp && comp.parentNode === content) {
         content.insertBefore(newComp, comp.nextSibling);
