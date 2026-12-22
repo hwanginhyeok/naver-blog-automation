@@ -433,3 +433,31 @@ def test_run_comment_post_rehearse(browser, tmp_path, monkeypatch, cfg_factory):
                 tab.close()
         except Exception:
             pass
+
+
+def test_empty_post_opens_write_button_not_decoy(page):
+    page.goto(_url(empty="1"))
+    assert page.locator("li.u_cbox_comment").count() == 0
+    items = collect_comments(page, page.url)
+    assert items == []
+    assert page.locator("li.u_cbox_comment").count() == 0
+    assert page.locator(".u_cbox_write_wrap").first.is_visible()
+    mock = page.evaluate("window.__mock")
+    assert mock["writeClicks"] == 1
+    assert mock["decoyClicks"] == 0
+    collect_comments(page, page.url)
+    assert page.evaluate("window.__mock.writeClicks") == 1
+    assert page.evaluate("window.__mock.decoyClicks") == 0
+
+
+def test_compose_ignores_guide_overlay(page):
+    page.goto(_url())
+    select_reply_target(page, "100")
+    compose_reply(page, "감사합니다.", delay_ms=10)
+    observed = comment_readback(page)
+    assert observed["box_text"] == "감사합니다."
+    assert observed["reply_to_comment_id"] == "100"
+    mock = page.evaluate("window.__mock")
+    assert mock["guideClicks"] == 0
+    assert mock["fieldClicks"] == 0
+    assert mock["submitClicks"] == 0

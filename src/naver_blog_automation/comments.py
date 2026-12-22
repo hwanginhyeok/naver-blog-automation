@@ -93,6 +93,7 @@ _SCOPE_WAIT_MS = 8000
 _SCOPE_POLL_MS = 200
 _OPEN_WAIT_MS = 10000
 _OPEN_POLL_MS = 200
+_OPEN_ATTEMPT_MS = 1000
 _BIND_WAIT_MS = 8000
 
 
@@ -621,23 +622,34 @@ def _split_leading_emoji(text: str) -> tuple[str, str]:
 
 
 def _clear_field(page: Any, target: Any) -> None:
+    # fill() pointer-clicks; the guide overlay intercepts that hit.
     try:
-        target.fill("")
+        target.evaluate(
+            """(el) => {
+                if ('value' in el && typeof el.value === 'string') { el.value = ''; }
+                else { el.textContent = ''; }
+                el.dispatchEvent(new Event('input', {bubbles: true}));
+            }"""
+        )
     except Exception:
-        try:
-            target.evaluate(
-                """(el) => {
-                    if ('value' in el && typeof el.value === 'string') { el.value = ''; }
-                    else { el.textContent = ''; }
-                    el.dispatchEvent(new Event('input', {bubbles: true}));
-                }"""
-            )
-        except Exception:
-            pass
+        pass
     try:
         page.wait_for_timeout(20)
     except Exception:
         pass
+
+
+def _focus_field(field: Any) -> None:
+    try:
+        field.focus(timeout=1000)
+        return
+    except Exception:
+        pass
+    field.evaluate("el => el.focus()")
+
+
+def _element_click(node: Any) -> None:
+    node.evaluate("e=>e.click()")
 
 
 def _page_url(page: Any) -> str:
@@ -762,27 +774,91 @@ def _post_scope(page: Any, *, timeout_ms: int | None = None, poll_ms: int | None
         _wait(page, poll)
 
 
-def _comments_present(scope: Any) -> bool:
-    return _locator_count(scope, SELECTORS["comment_item"]) > 0
+def _node_text(node: Any) -> str:
+    try:
+        return str(node.inner_text() or "")
+    except Exception:
+        try:
+            return str(node.text_content() or "")
+        except Exception:
+            return ""
 
 
-def _write_wrap_present(scope: Any) -> bool:
-    return _locator_count(scope, SELECTORS["comment_reply_wrap"]) > 0
+def _opener_rank(text: str) -> int:
+    if "댓글 쓰기" in text:
+        return 0
+    if "첫 댓글" in text:
+        return 1
+    return 2
+
+
+def _locator_visible(scope: Any, selector: str) -> bool:
+    try:
+        locator = scope.locator(selector)
+        count = int(locator.count())
+    except Exception:
+        return False
+    if count <= 0:
+        return False
+    known = False
+    for index in range(count):
+        try:
+            node = locator.nth(index)
+        except Exception:
+            return True
+        try:
+            visible = bool(node.is_visible())
+            known = True
+        except Exception:
+            return True
+        if visible:
+            return True
+    return not known
+
+
+def _comment_surface_visible(scope: Any) -> bool:
+    for key in (
+        "comment_item",
+        "comment_reply_wrap",
+        "comment_container",
+        "comment_main_input",
+    ):
+        if _locator_visible(scope, SELECTORS[key]):
+            return True
+    return False
+
+
+def _ranked_openers(scope: Any) -> list[Any]:
+    try:
+        locator = scope.locator(SELECTORS["comment_open"])
+        nodes = [locator.nth(index) for index in range(int(locator.count()))]
+    except Exception:
+        return []
+    return sorted(nodes, key=lambda node: _opener_rank(_node_text(node)))
 
 
 def _open_comments(
     scope: Any, *, timeout_ms: int | None = None, poll_ms: int | None = None
 ) -> None:
-    """Open the floating comment panel. Never clicks reply or submit."""
-    if _comments_present(scope):
+    """Open the comment panel. Never clicks reply or submit."""
+    if _comment_surface_visible(scope):
         return
     timeout = _OPEN_WAIT_MS if timeout_ms is None else timeout_ms
     poll = _OPEN_POLL_MS if poll_ms is None else poll_ms
-    if _locator_count(scope, SELECTORS["comment_open"]) > 0:
-        _click_locator(scope.locator(SELECTORS["comment_open"]).first)
     deadline = time.monotonic() + timeout / 1000.0
-    while not (_comments_present(scope) or _write_wrap_present(scope)):
-        if time.monotonic() >= deadline:
+    for button in _ranked_openers(scope):
+        if _comment_surface_visible(scope) or time.monotonic() >= deadline:
+            return
+        _click_locator(button)
+        if _comment_surface_visible(scope):
+            return
+        attempt_end = min(deadline, time.monotonic() + _OPEN_ATTEMPT_MS / 1000.0)
+        while time.monotonic() < attempt_end:
+            if _comment_surface_visible(scope):
+                return
+            _wait(scope, poll)
+    while time.monotonic() < deadline:
+        if _comment_surface_visible(scope):
             return
         _wait(scope, poll)
 
@@ -972,12 +1048,9 @@ def select_reply_target(page: Any, comment_id: str) -> None:
 
 
 def _type_into(page: Any, field: Any, text: str, delay_ms: int) -> None:
-    field.click()
+    _focus_field(field)
     _clear_field(page, field)
-    try:
-        field.click()
-    except Exception:
-        pass
+    _focus_field(field)
     value = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     value = " ".join(part.strip() for part in value.splitlines() if part.strip())
     if not value:
@@ -1305,7 +1378,7 @@ def post_reply(
         if button.count() == 0:
             raise CommentError("comment_control_missing", SELECTORS["comment_submit"])
         clicked = True
-        button.first.click()
+        _element_click(button.first)
         posted_comment_id = _wait_for_posted_comment(
             page,
             str(draft.get("text", "")),
