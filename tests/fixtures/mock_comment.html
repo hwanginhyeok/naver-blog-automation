@@ -8,9 +8,12 @@
     ul { list-style: none; padding: 0; margin: 0; }
     li.u_cbox_comment { border-bottom: 1px solid #eee; padding: 8px 0; }
     a.u_cbox_name { font-weight: 700; margin-right: 6px; color: inherit; text-decoration: none; }
-    .u_cbox_write_wrap { border: 1px solid #ccc; padding: 8px; margin-top: 12px; }
+    .u_cbox_write_wrap { position: relative; border: 1px solid #ccc; padding: 8px; margin-top: 12px; }
     div.u_cbox_text { border: 1px solid #aaa; min-height: 44px; padding: 6px; margin: 6px 0; }
-    .u_cbox_guide { color: #888; font-size: 13px; }
+    .u_cbox_guide {
+      position: absolute; inset: 0; z-index: 3; margin: 0;
+      color: #888; font-size: 13px; background: transparent;
+    }
     [data-comment-error] { color: #a00; margin-top: 8px; }
     .login-form { border: 2px solid #a00; padding: 10px; margin-bottom: 10px; }
     a.btn_comment { display: inline-block; margin-bottom: 12px; }
@@ -88,6 +91,16 @@
     </div>
   </template>
 
+  <template id="empty-template">
+    <div class="se-main-container">
+      <div class="u_cbox_write_wrap">
+        <div class="u_cbox_guide">댓글을 입력하세요</div>
+        <div class="u_cbox_text" id="cbox__write_textarea" contenteditable="true"></div>
+        <button type="button" class="u_cbox_btn_upload">등록</button>
+      </div>
+    </div>
+  </template>
+
   <script>
   (function () {
     "use strict";
@@ -97,6 +110,10 @@
       submitCalls: 0,
       submitClicks: 0,
       openClicks: 0,
+      decoyClicks: 0,
+      writeClicks: 0,
+      guideClicks: 0,
+      fieldClicks: 0,
       replyTarget: null,
       posted: [],
       postedTargets: []
@@ -112,6 +129,10 @@
       document.body.dataset.submitClicks = String(mock.submitClicks);
       document.body.dataset.submitCalls = String(mock.submitCalls);
       document.body.dataset.openClicks = String(mock.openClicks);
+      document.body.dataset.decoyClicks = String(mock.decoyClicks);
+      document.body.dataset.writeClicks = String(mock.writeClicks);
+      document.body.dataset.guideClicks = String(mock.guideClicks);
+      document.body.dataset.fieldClicks = String(mock.fieldClicks);
       document.body.dataset.replyTarget = mock.replyTarget || "";
     }
     syncMock();
@@ -293,10 +314,57 @@
       host.hidden = false;
     }
 
-    document.querySelector("a.btn_comment").addEventListener("click", function (event) {
-      event.preventDefault();
-      reveal();
-    });
+    document.addEventListener("click", function (event) {
+      var target = event.target;
+      if (!target || !target.classList) { return; }
+      if (target.classList.contains("u_cbox_guide")) {
+        mock.guideClicks += 1;
+        syncMock();
+      }
+      if (target.classList.contains("u_cbox_text")) {
+        mock.fieldClicks += 1;
+        syncMock();
+      }
+    }, true);
+
+    function revealEmpty() {
+      if (host.dataset.ready !== "1") {
+        host.appendChild(document.getElementById("empty-template").content.cloneNode(true));
+        host.dataset.ready = "1";
+      }
+      host.hidden = false;
+    }
+
+    if (params.get("empty") === "1") {
+      var original = document.querySelector("a.btn_comment");
+      var decoy = document.createElement("a");
+      decoy.className = "btn_comment";
+      decoy.href = "#comments";
+      decoy.textContent = "첫 댓글을 남겨보세요";
+      var write = document.createElement("a");
+      write.className = "btn_comment _floating_bottom_btn_comment";
+      write.href = "#comments";
+      write.textContent = "댓글 쓰기";
+      original.parentNode.insertBefore(decoy, original);
+      original.parentNode.insertBefore(write, original);
+      original.remove();
+      decoy.addEventListener("click", function (event) {
+        event.preventDefault();
+        mock.decoyClicks += 1;
+        syncMock();
+      });
+      write.addEventListener("click", function (event) {
+        event.preventDefault();
+        mock.writeClicks += 1;
+        syncMock();
+        revealEmpty();
+      });
+    } else {
+      document.querySelector("a.btn_comment").addEventListener("click", function (event) {
+        event.preventDefault();
+        reveal();
+      });
+    }
 
     if (loggedOut) {
       var loginHost = document.getElementById("login-host");

@@ -698,20 +698,38 @@ class _ScopePage:
         self.waits += 1
 
 
-class _OpenClick:
-    def __init__(self, scope, fail_click: bool):
+class _OpenNode:
+    def __init__(self, scope, kind: str, *, text: str = "", opens: bool = True):
         self.scope = scope
-        self.fail_click = fail_click
+        self.kind = kind
+        self.text = text
+        self.opens = opens
 
     def click(self, timeout=None):
-        if self.fail_click:
+        if self.scope.fail_click:
             raise RuntimeError("offscreen")
-        self.scope.opened = True
-        self.scope.clicks += 1
+        self._mark()
 
     def evaluate(self, script):
-        self.scope.opened = True
+        self._mark()
+
+    def _mark(self):
+        if self.kind == "open":
+            self.scope.clicked_labels.append(self.text)
         self.scope.clicks += 1
+        if self.opens:
+            self.scope.opened = True
+
+    def is_visible(self):
+        if self.kind == "open":
+            return True
+        return bool(self.scope.opened)
+
+    def inner_text(self):
+        return self.text
+
+    def text_content(self):
+        return self.text
 
 
 class _OpenLocator:
@@ -720,26 +738,59 @@ class _OpenLocator:
         self.kind = kind
 
     def count(self):
-        if self.kind == "item":
-            return 1 if self.scope.opened else 0
+        opened = self.scope.opened
         if self.kind == "open":
-            return 0 if self.scope.no_opener else 1
+            return 0 if self.scope.no_opener else len(self.scope.buttons)
+        if self.kind == "item":
+            if self.scope.surface == "wrap":
+                return 0
+            return 1 if opened else 0
         if self.kind == "wrap":
-            return 1 if self.scope.opened else 0
+            return 1 if opened else 0
+        if self.kind == "container":
+            if self.scope.hidden_container or opened:
+                return 1
+            return 0
+        if self.kind == "main":
+            return 1 if opened and self.scope.surface == "wrap" else 0
         return 0
+
+    def nth(self, index: int):
+        if self.kind == "open":
+            button = self.scope.buttons[index]
+            return _OpenNode(
+                self.scope,
+                "open",
+                text=button["text"],
+                opens=bool(button.get("opens", True)),
+            )
+        return _OpenNode(self.scope, self.kind)
 
     @property
     def first(self):
-        return _OpenClick(self.scope, self.scope.fail_click)
+        return self.nth(0)
 
 
 class _OpenScope:
-    def __init__(self, *, fail_click: bool = False, opened: bool = False, no_opener: bool = False):
+    def __init__(
+        self,
+        *,
+        fail_click: bool = False,
+        opened: bool = False,
+        no_opener: bool = False,
+        buttons: list | None = None,
+        hidden_container: bool = False,
+        surface: str = "items",
+    ):
         self.fail_click = fail_click
         self.opened = opened
         self.no_opener = no_opener
+        self.buttons = buttons if buttons is not None else [{"text": "댓글", "opens": True}]
+        self.hidden_container = hidden_container
+        self.surface = surface
         self.clicks = 0
         self.waits = 0
+        self.clicked_labels: list[str] = []
 
     def locator(self, selector):
         if "btn_comment" in selector:
@@ -748,10 +799,48 @@ class _OpenScope:
             return _OpenLocator(self, "wrap")
         if "u_cbox_comment" in selector:
             return _OpenLocator(self, "item")
+        if "naverComment" in selector:
+            return _OpenLocator(self, "container")
+        if "__write_textarea" in selector:
+            return _OpenLocator(self, "main")
         return _OpenLocator(self, "other")
 
     def wait_for_timeout(self, ms):
         self.waits += 1
+
+
+class _OverlayField:
+    def __init__(self):
+        self.pointer_clicks = 0
+        self.fills = 0
+        self.focuses = 0
+        self.evals: list[str] = []
+
+    def click(self, timeout=None):
+        self.pointer_clicks += 1
+        raise RuntimeError("guide overlay")
+
+    def fill(self, value):
+        self.fills += 1
+        raise RuntimeError("guide overlay")
+
+    def focus(self, timeout=None):
+        self.focuses += 1
+
+    def evaluate(self, script):
+        self.evals.append(script)
+
+
+class _TypePage:
+    def __init__(self):
+        self.keyboard = self
+        self.texts: list[str] = []
+
+    def insert_text(self, text):
+        self.texts.append(text)
+
+    def wait_for_timeout(self, ms):
+        return None
 
 
 def test_comment_id_from_class_then_data_info():
@@ -813,3 +902,75 @@ def test_open_comments_js_click_when_offscreen():
     comments_mod._open_comments(scope)
     assert scope.opened is True
     assert scope.clicks == 1
+    assert scope.clicked_labels == ["댓글"]
+
+
+def test_open_comments_prefers_write_label_on_empty_post():
+    scope = _OpenScope(
+        surface="wrap",
+        buttons=[
+            {"text": "첫 댓글을 남겨보세요", "opens": False},
+            {"text": "댓글 쓰기", "opens": True},
+        ],
+    )
+    comments_mod._open_comments(scope)
+    assert scope.opened is True
+    assert scope.clicked_labels == ["댓글 쓰기"]
+
+
+def test_open_comments_falls_back_when_preferred_button_stays_closed(monkeypatch):
+    monkeypatch.setattr(comments_mod, "_OPEN_ATTEMPT_MS", 0)
+    scope = _OpenScope(
+        surface="wrap",
+        buttons=[
+            {"text": "댓글 쓰기", "opens": False},
+            {"text": "댓글", "opens": True},
+        ],
+    )
+    comments_mod._open_comments(scope)
+    assert scope.clicked_labels == ["댓글 쓰기", "댓글"]
+    assert scope.opened is True
+
+
+def test_open_comments_hidden_container_still_clicks():
+    scope = _OpenScope(hidden_container=True)
+    comments_mod._open_comments(scope)
+    assert scope.clicks == 1
+    assert scope.opened is True
+
+
+def test_open_comments_visible_write_wrap_does_not_click():
+    scope = _OpenScope(opened=True, surface="wrap")
+    comments_mod._open_comments(scope)
+    assert scope.clicks == 0
+
+
+def test_type_into_focuses_and_never_pointer_clicks():
+    page = _TypePage()
+    field = _OverlayField()
+    comments_mod._type_into(page, field, "감사합니다.", delay_ms=0)
+    assert field.focuses == 2
+    assert field.pointer_clicks == 0
+    assert field.fills == 0
+    assert page.texts == ["감사합니다."]
+    assert any("textContent" in script for script in field.evals)
+
+
+def test_focus_field_uses_js_when_locator_focus_fails():
+    field = _OverlayField()
+
+    def broken(timeout=None):
+        raise RuntimeError("overlay")
+
+    field.focus = broken
+    comments_mod._focus_field(field)
+    assert field.pointer_clicks == 0
+    assert field.evals == ["el => el.focus()"]
+
+
+def test_element_click_is_one_js_click():
+    node = _OverlayField()
+    comments_mod._element_click(node)
+    assert node.pointer_clicks == 0
+    assert node.fills == 0
+    assert node.evals == ["e=>e.click()"]

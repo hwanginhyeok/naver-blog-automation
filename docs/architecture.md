@@ -608,9 +608,11 @@ engagement action `planned` | `done` | `skipped`.
   `(post_url, comment_id)`. `collect_comments(page, post_url)` reads the PostView comment list.
   `_post_scope(page)` uses the nested frame whose URL contains `PostView.naver`, or whose document
   has `.se-main-container` / `.u_cbox` (bounded wait on a `blog.naver.com` shell, then the page
-  itself for a flat mock). `_open_comments(scope)` clicks `a.btn_comment` only when no
-  `li.u_cbox_comment` is present (JS click if that anchor's Playwright click fails) and waits until
-  a comment item or `.u_cbox_write_wrap` appears. It never clicks reply or submit. Each item id
+  itself for a flat mock). `_open_comments(scope)` tries each `a.btn_comment` until a comment
+  item, `div[id^='naverComment_']`, `.u_cbox_write_wrap`, or the main write field is visible. It
+  prefers a label containing `댓글 쓰기`, then `첫 댓글`, then any other opener. A hidden container
+  does not count as open. It does not click again once that surface is visible, and it never clicks
+  reply or submit. Each opener uses a pointer click with a JS click fallback. Each item id
   comes from the class `__comment_<digits>` or `data-info` `commentNo:'<digits>'`. Author and text
   come from that item's own `.u_cbox_comment_box` (`a.u_cbox_name`, `span.u_cbox_contents`), so a
   nested reply is a separate item. Returns `{comment_id, post_url, author, text}` with duplicate
@@ -628,19 +630,23 @@ engagement action `planned` | `done` | `skipped`.
   (`comment_lock_busy`), **select the target comment first** (`select_reply_target(page,
   comment_id)`: open the comment panel, find `li.u_cbox_comment` whose class is `__comment_<id>`,
   click its `a.u_cbox_btn_reply` with a JS click fallback; missing target refuses
-  `comment_target_not_found` before typing). Compose types into the visible contenteditable
-  `div.u_cbox_text` whose id contains `__reply_textarea_<id>` (same insertText delay and leading
-  emoji split as the editor). Readback uses that div's text and ignores a visible `.u_cbox_guide`
-  sibling (`comment_readback_mismatch` includes the reply target id). Record existing comment ids
-  BEFORE submit, click that wrap's `button.u_cbox_btn_upload` once, then wait for a NEW
+  `comment_target_not_found` before typing). Compose focuses the visible contenteditable
+  `div.u_cbox_text` whose id contains `__reply_textarea_<id>` with `Locator.focus()` (JS `focus()`
+  if that fails) and does not pointer-click or `fill()` the field: a `.u_cbox_guide` overlay
+  intercepts those hits. Typing keeps the same insertText delay and leading emoji split as the
+  editor. Readback uses that div's text and ignores a visible `.u_cbox_guide` sibling
+  (`comment_readback_mismatch` includes the reply target id). Record existing comment ids
+  BEFORE submit, then activate that wrap's `button.u_cbox_btn_upload` once with `element.click()`
+  (`evaluate("e=>e.click()")`, not a pointer click), then wait for a NEW
   `li.u_cbox_comment` whose id was not in the snapshot and whose `.u_cbox_contents` text matches.
   A substring hit on an existing comment is not success. Store `posted_comment_id` on the attempt.
   Any failure after submit → `unknown` with no new id, no auto-retry. Caps, digest, and once-only
   rules are unchanged. Caps enforced before opening the browser: `comment_daily_cap_reached`,
   `comment_interval_not_elapsed`; the KST-day count and interval include both `posted` and
   `unknown` attempts (conservative; an uncertain submission spends the budget).
-- `rehearse_reply(page, draft)` selects the target comment, fills and reads back, saves a receipt
-  PNG/JSON, never clicks submit, clears the reply field and closes the tab. `verify_reply(driver,
+- `rehearse_reply(page, draft)` selects the target comment, focuses and types into the reply
+  field, reads it back, saves a receipt PNG/JSON, never clicks submit, clears the reply field
+  and closes the tab. `verify_reply(driver,
   post_url, draft, posted_comment_id=None)` uses the same PostView scope and opens the comment
   panel, then requires the recorded `posted_comment_id` and checks that entry's text. Without a
   recorded id, or when the page is public/logged-out, it returns `unverified`. A substring match
