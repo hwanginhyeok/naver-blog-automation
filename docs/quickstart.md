@@ -52,6 +52,19 @@ uv run naver-blog doctor
 
 `doctor`는 설정 파일, 소스 레지스트리, 환경 변수, 상태 디렉터리, CDP 주소/연결, 대상 블로그 아이디, 로그인 상태를 점검합니다.
 
+이어서 블록 자체 점검을 돌립니다. 개발·기여 순서는 [../AGENTS.md](../AGENTS.md), 블록 표는 [blocks.md](blocks.md)입니다.
+
+```bash
+uv run naver-blog selfcheck
+uv run naver-blog selfcheck --json
+uv run naver-blog login-check
+uv run naver-blog login-check --json
+```
+
+- `selfcheck` 기본값은 오프라인입니다. 네트워크, CDP, LLM 없이 임시 상태에서 블록 기능을 검사하며, 설정이나 API 키가 없어도 됩니다. `skip`은 실패가 아닙니다. `--json`은 `version`, `live`, `ok`, `checks` 객체 하나를 출력합니다. `checks[].status`는 `ok`, `fail`, `skip`, `info`입니다.
+- `selfcheck --live`는 설정·상태 디렉터리, loopback CDP 도달, 대상 블로그 일치, 로그인 세션만 읽습니다. 클릭·입력·발행·상태 쓰기·로그인을 하지 않습니다. 라이브 실패는 명령을 실패로 끝냅니다. CDP가 떠 있을 때 실행하세요.
+- `login-check`는 loopback CDP로 세션만 확인합니다. 사람용 출력은 `logged_in <blog_id>`, `needs_login <blog_id>`, `error: <reason>`입니다. 대상이 맞고 로그인된 경우에만 종료 코드 0입니다. 로그인 폼은 채우지 않습니다. 만료되었으면 2절의 전용 Chrome 창에서 직접 다시 로그인한 뒤 같은 명령을 다시 실행합니다.
+
 ## 5. 파이프라인 실행
 
 ```bash
@@ -221,3 +234,30 @@ uv run naver-blog engagement list --status done
 - `vet`는 `pool` 후보를 현재 기준으로 다시 검사합니다. `plan`은 후보를 다시 검사한 뒤 일일 계획을 만들며 같은 날짜에 다시 실행하면 기존 계획을 그대로 반환합니다(`--force`면 그날의 `planned` 행을 지우고 다시 계산).
 - 일일 상한은 `min(--limit 또는 engagement.max_actions_per_day, engagement.max_actions_per_day)`이고, 그날 이미 `done`/`skipped`로 기록한 실행 수도 상한에 포함합니다. 최근 `engagement.cooldown_days` 안에 교류한 블로그는 제외합니다.
 - 계획은 제안만 합니다. 방문·팔로우·댓글을 자동으로 하지 않으며, 실제 댓글은 `comments` 승인과 상한을 거쳐야 합니다.
+
+## always-on server (Linux)에서 실행
+
+키트 프로세스는 서버 호스트에서 실행합니다. `NAVER_CDP_ENDPOINT`는 그 호스트의 loopback인 `http://127.0.0.1:9222`만 사용합니다. 공개 주소나 LAN 주소로 CDP를 열지 않습니다.
+
+브라우저와 키트가 같은 호스트에 있으면, 전용 프로필로 Chrome을 loopback에만 붙입니다.
+
+```bash
+google-chrome \
+  --user-data-dir="$HOME/chrome-naver-blog" \
+  --remote-debugging-port=9222 \
+  --remote-debugging-address=127.0.0.1
+```
+
+브라우저가 다른 머신에 있으면, 그 디버깅 포트를 키트가 도는 호스트의 `127.0.0.1:9222`로 넘깁니다. 작업 머신에서 서버의 loopback 브라우저에 닿게 하려면 SSH 로컬 포트를 엽니다.
+
+```bash
+ssh -L 9222:127.0.0.1:9222 <user>@<server>
+```
+
+이 터널은 작업 머신의 `127.0.0.1:9222`를 서버의 loopback 9222로 보냅니다. 키트를 서버에서 실행하는데 브라우저가 작업 머신에 있으면 방향이 반대입니다. 작업 머신에서 서버로 원격 포트를 넘깁니다.
+
+```bash
+ssh -R 9222:127.0.0.1:9222 <user>@<server>
+```
+
+어느 쪽이든 키트가 붙는 주소는 `http://127.0.0.1:9222`입니다. 프로필은 자동화 전용 디렉터리만 쓰고, 그 창에서 네이버에 한 번 직접 로그인합니다. 비밀번호 입력은 자동화하지 않습니다. `selfcheck --live`와 `login-check`도 이 loopback만 읽고, 클릭이나 로그인을 하지 않습니다. 호스트 이름, 계정 아이디, 실제 블로그 아이디는 명령 예시에 넣지 않습니다.
